@@ -1,0 +1,22 @@
+Moon surface asset
+
+File: moon-lroc-color.jpg
+Credit: NASA's Scientific Visualization Studio
+Visualizer: Ernie Wright (USRA); scientist: Noah Petro (NASA/GSFC).
+Dataset: LROC WAC Color Mosaic, based on Lunar Reconnaissance Orbiter data.
+
+Source page: https://svs.gsfc.nasa.gov/4720/
+Downloaded asset: https://svs.gsfc.nasa.gov/vis/a000000/a004700/a004720/lroc_color_2k.jpg
+Accessed: 2026-10-21
+Original dimensions: 2048 x 1024
+SHA-256: f7130a1822681fa7512d7dcfd40db8c10b9ba4f06777910348698260ed7a2170
+
+The downloaded JPEG is included unchanged. Moon.swift projects the near-side
+hemisphere into a cached full-moon texture, adjusts appearance for a subtle
+desktop overlay, and feathers the limb. The graphic is decorative, not a
+scientific phase or ephemeris visualization. No NASA endorsement is implied.
+
+NASA media usage guidelines:
+https://www.nasa.gov/nasa-brand-center/images-and-media/
+The source asks that NASA's Scientific Visualization Studio be credited.
+Runtime uses this local file only and makes no network request.

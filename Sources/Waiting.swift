@@ -151,6 +151,7 @@ final class WaitingStream {
         let path:String
         let turn:String
         let offset:Int64
+        var segment:String? = nil
     }
     private struct Cursor {
         let inode:ino_t
@@ -182,7 +183,9 @@ final class WaitingStream {
         let name=url.lastPathComponent
         let root=sessions.path+"/"
         let physical=url.deletingLastPathComponent().resolvingSymlinksInPath().path+"/"
-        guard name.hasPrefix("rollout-"),name.hasSuffix("-"+thread+".jsonl"),physical.hasPrefix(root) else {return []}
+        if let segment=source.segment, UUID(uuidString:segment)==nil || segment==thread {return []}
+        let owner=thread+(source.segment.map{"_"+$0} ?? "")
+        guard name.hasPrefix("rollout-"),name.hasSuffix("-"+owner+".jsonl"),physical.hasPrefix(root) else {return []}
         let parts=physical.dropFirst(root.count).split(separator:"/")
         guard parts.count==3,parts.map(\.count)==[4,2,2],parts.allSatisfy({$0.utf8.allSatisfy{(48...57).contains($0)}})
         else {return []}

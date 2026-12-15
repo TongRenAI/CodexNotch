@@ -157,6 +157,21 @@ import SQLite3
         monitor.reset()
         check(!tick(48),"no replay on re-enable")
         store.close()
+        // A new segment must report the original conversation ID to the
+        // completion gate, so desktop events still deduplicate correctly.
+        let at=Int(date(50).timeIntervalSince1970)
+        sql(db,"""
+            ALTER TABLE threads ADD COLUMN recency_at_ms INTEGER;
+            ALTER TABLE threads ADD COLUMN rollout_path TEXT;
+            UPDATE threads SET updated_at=\(at),recency_at_ms=\((at-1)*1000+320),
+              rollout_path='/demo/rollout-test-\(uuid(3))_\(uuid(90)).jsonl' WHERE id='\(uuid(3))';
+            INSERT INTO h.thread_turns VALUES ('\(uuid(90))','\(uuid(5091))',1,\(at-1),\(at),'completed','final',NULL);
+            """)
+        let resumed=store.completedReplies(after:date(48))
+        check(resumed.count==1 && resumed[0].key==TurnKey(uuid(3),uuid(5091)),"completion keeps the public ID on a resumed thread")
+        sql(db,"UPDATE h.thread_turns SET status='interrupted' WHERE thread_id='\(uuid(90))'")
+        check(store.completedReplies(after:date(48)).isEmpty,"do not play a completion for an interrupted segment")
+        store.close()
         let scene = FireworkScene()
         check(scene.sparks.count > 10000 && MemoryLayout<Spark>.stride == 80,"uniform layout")
         check(scene.sparks.filter { $0.style.z == 3 }.count == 9,"nine ascents")

@@ -16,32 +16,52 @@ final class SessionStore {
     private var identity: [UInt64] = []
     private(set) var readStateAvailable = false
     private static let desktop = "Codex Desktop"
-    private static let latestTurn = """
+    // A resumed thread may have a file named rollout-…-<thread>_<segment>.jsonl.
+    // Codex keeps the stable thread ID for navigation but keys the new turns
+    // by segment. Require the exact owner, a distinct non-thread ID, and a
+    // newer latest turn whose start agrees with desktop recency to the second.
+    // Use the index alone so even large or offloaded files need no history scan.
+    private static let segmentKey = """
+    CASE WHEN length(s.id)=36 AND s.recency_at_ms>0
+              AND substr(s.rollout_path,-80,38)='-' || s.id || '_'
+              AND s.rollout_path GLOB '*/rollout-*-????????-????-????-????-????????????_????????-????-????-????-????????????.jsonl'
+              AND length(replace(substr(s.rollout_path,-42,36),'-',''))=32
+              AND substr(s.rollout_path,-42,36) NOT GLOB '*[^a-fA-F0-9-]*'
+              AND NOT EXISTS (SELECT 1 FROM main.threads other WHERE other.id=substr(s.rollout_path,-42,36))
+              AND (SELECT n.started_at FROM history.thread_turns n
+                   WHERE n.thread_id=substr(s.rollout_path,-42,36)
+                   ORDER BY n.rollout_ordinal DESC LIMIT 1)=CAST(s.recency_at_ms/1000 AS INTEGER)
+              AND coalesce((SELECT o.started_at FROM history.thread_turns o
+                   WHERE o.thread_id=s.id ORDER BY o.rollout_ordinal DESC LIMIT 1),0)<CAST(s.recency_at_ms/1000 AS INTEGER)
+             THEN substr(s.rollout_path,-42,36) ELSE s.id END
+    """
+    private(set) var historyKey = "s.id"
+    private var latestTurn:String { """
     FROM main.threads AS s
     JOIN history.thread_turns AS t ON t.rowid = (
       SELECT n.rowid FROM history.thread_turns AS n
-      WHERE n.thread_id = s.id ORDER BY n.rollout_ordinal DESC LIMIT 1
+      WHERE n.thread_id = \(historyKey) ORDER BY n.rollout_ordinal DESC LIMIT 1
     )
     WHERE s.archived = 0
       AND s.source IN ('vscode', 'cli', 'exec', 'desktop', 'appServer', '{"custom":"chatgpt"}', '{"custom":"atlas"}')
       AND s.attached_thread_parent_id IS NULL AND s.agent_role IS NULL
-    """
+    """ }
     private static let live = """
     (s.updated_at >= ?1 AND t.status = 'inProgress' AND t.completed_at IS NULL)
     """
     // One SELECT determines both the icon and the count. Select the latest turn
     // before testing its status so a resumed conversation cannot appear twice.
-    private static func query(expanded: Bool, hasRecency: Bool) -> String {
+    private func query(expanded: Bool, hasRecency: Bool) -> String {
         let ended = "t.status IN ('completed','interrupted','failed')"
         let included = expanded ? ended : "(?2 IS NOT NULL AND \(ended) AND s.id IN (SELECT value FROM json_each(?2)))"
-        let status = "(\(live) OR \(included))"
+        let status = "(\(Self.live) OR \(included))"
         // Codex's recency field is stable through file edits and tool calls.
         let time = hasRecency ? "nullif(s.recency_at_ms,0)/1000.0," : ""
         let recency = "coalesce(\(time)nullif(t.started_at,0),nullif(t.completed_at,0),s.updated_at)"
         let order = expanded ? "recency DESC, s.id DESC" : "coalesce(nullif(t.started_at,0),s.updated_at), s.id"
         return """
         SELECT s.id, substr(s.name,1,96), s.cwd, s.updated_at, t.started_at, s.originator,
-               t.turn_id, t.status, coalesce(nullif(t.completed_at,0),s.updated_at), \(recency) AS recency
+               t.turn_id, t.status, coalesce(nullif(t.completed_at,0),s.updated_at), \(recency) AS recency, t.thread_id
         \(latestTurn)
           AND \(status)
         ORDER BY \(order)
@@ -120,13 +140,17 @@ final class SessionStore {
         guard sqlite3_prepare_v2(db, "ATTACH DATABASE ?1 AS history", -1, &attach, nil) == SQLITE_OK,
               sqlite3_bind_text(attach, 1, paths[1].absoluteString + "?mode=ro", -1,
                                 unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK,
-              sqlite3_step(attach) == SQLITE_DONE, sqlite3_db_readonly(db, "history") == 1,
-              sqlite3_prepare_v2(db, Self.query(expanded:false,hasRecency:false), -1, &scan, nil) == SQLITE_OK
+              sqlite3_step(attach) == SQLITE_DONE, sqlite3_db_readonly(db, "history") == 1
         else { throw Failure.incompatible }
         let hasRecency = sqlite3_table_column_metadata(db,"main","threads","recency_at_ms",
             nil,nil,nil,nil,nil) == SQLITE_OK
-        let list = Self.query(expanded:true,hasRecency:hasRecency)
-        guard sqlite3_prepare_v2(db,list,-1,&listScan,nil) == SQLITE_OK else { throw Failure.incompatible }
+        let hasPath = sqlite3_table_column_metadata(db,"main","threads","rollout_path",
+            nil,nil,nil,nil,nil) == SQLITE_OK
+        historyKey = hasPath && hasRecency ? Self.segmentKey : "s.id"
+        let list = query(expanded:true,hasRecency:hasRecency)
+        let folded = query(expanded:false,hasRecency:false)
+        guard sqlite3_prepare_v2(db,folded,-1,&scan,nil) == SQLITE_OK,
+              sqlite3_prepare_v2(db,list,-1,&listScan,nil) == SQLITE_OK else { throw Failure.incompatible }
         // An unsupported activity schema should not break the session count.
         _ = sqlite3_prepare_v2(db, Self.actionQuery, -1, &actionScan, nil)
         _ = sqlite3_prepare_v2(db, Self.pendingQuery, -1, &pendingScan, nil)
@@ -149,17 +173,18 @@ final class SessionStore {
     """
     private static let locationQuery = """
     SELECT s.rollout_path,t.rollout_byte_offset
-    FROM main.threads s JOIN history.thread_turns t ON t.thread_id=s.id
+    FROM main.threads s JOIN history.thread_turns t ON t.thread_id=?3
     WHERE s.id=?1 AND t.turn_id=?2 AND t.rollout_byte_offset IS NOT NULL
           AND length(CAST(s.rollout_path AS BLOB)) BETWEEN 1 AND 4096
     """
-    private func scanTurn(_ statement:OpaquePointer?,thread:String,turn:String,
+    private func scanTurn(_ statement:OpaquePointer?,thread:String,turn:String,historyID:String?=nil,
                           each:(OpaquePointer)->Void) {
         guard let stmt=statement else {return}
         defer {sqlite3_reset(stmt);sqlite3_clear_bindings(stmt)}
         let copy=unsafeBitCast(-1,to:sqlite3_destructor_type.self)
         guard sqlite3_bind_text(stmt,1,thread,-1,copy)==SQLITE_OK,
               sqlite3_bind_text(stmt,2,turn,-1,copy)==SQLITE_OK else {return}
+        if let historyID,sqlite3_bind_text(stmt,3,historyID,-1,copy) != SQLITE_OK {return}
         while sqlite3_step(stmt)==SQLITE_ROW {each(stmt)}
     }
     private func pendingItems(thread:String,turn:String)->[WaitRequest] {
@@ -223,24 +248,25 @@ final class SessionStore {
                         if let launch = desktopLaunch, updated < launch.addingTimeInterval(-5) { continue }
                     }
                     let project = clean((string(2) as NSString).lastPathComponent)
-                    let thread=string(0),turn=string(6)
+                    let thread=string(0),turn=string(6),historyID=string(10)
                     if live {
-                        scanTurn(locationScan,thread:thread,turn:turn) { q in
+                        scanTurn(locationScan,thread:thread,turn:turn,historyID:historyID) { q in
                             guard let raw=sqlite3_column_text(q,0) else {return}
                             let path=String(cString:raw)
                             guard path.utf8.count==sqlite3_column_bytes(q,0) else {return}
-                            inputs[thread]=WaitingStream.Source(path:path,turn:turn,offset:sqlite3_column_int64(q,1))
+                            inputs[thread]=WaitingStream.Source(path:path,turn:turn,offset:sqlite3_column_int64(q,1),
+                                                                segment:historyID == thread ? nil:historyID)
                         }
                     }
                     sessions.append(Session(id: thread, name: clean(string(1)),
                                             project: project.isEmpty ? tr("本机","Local") : project,
                                             started: started > 0 ? Date(timeIntervalSince1970: started) : nil,
                                             updated: live ? updated : Date(timeIntervalSince1970:sqlite3_column_double(statement,8)),
-                                            action: expanded && live ? latestAction(thread:string(0),turn:string(6),now:now) : .working,
+                                            action: expanded && live ? latestAction(thread:historyID,turn:turn,now:now) : .working,
                                             status:status,
                                             recentAt:Date(timeIntervalSince1970:sqlite3_column_double(statement,9)),
                                             readMarker:marks.marker(thread:thread),
-                                            pending:live ? pendingItems(thread:thread,turn:turn):[]))
+                                            pending:live ? pendingItems(thread:historyID,turn:turn):[]))
                 case SQLITE_DONE:
                     sqlite3_reset(statement)
                     waiting.retain(Set(inputs.keys))

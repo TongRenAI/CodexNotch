@@ -26,12 +26,12 @@ extension SessionStore {
         guard (try? prepare()) != nil, let db else { return [] }
         let sql = """
         WITH recent AS MATERIALIZED (
-            SELECT id, archived, attached_thread_parent_id, agent_role, source, thread_source
-            FROM main.threads WHERE updated_at >= ?1
+            SELECT s.id, \(historyKey) AS history_id, archived, attached_thread_parent_id, agent_role, source, thread_source
+            FROM main.threads AS s WHERE updated_at >= ?1
         )
         SELECT s.id, t.turn_id, t.completed_at
         FROM recent s
-        JOIN history.thread_turns t ON s.id=t.thread_id
+        JOIN history.thread_turns t ON s.history_id=t.thread_id
         WHERE t.completed_at > ?1
           AND t.status='completed' AND t.error_json IS NULL AND t.final_agent_item_id IS NOT NULL
           AND s.archived=0 AND s.attached_thread_parent_id IS NULL AND s.agent_role IS NULL

@@ -255,6 +255,49 @@ import SQLite3
         check(try evaluate().display == .running,"never inherit prior turn")
         try fm.removeItem(at:file)
         check(try evaluate().display == .running,"missing stream does not affect count")
+
+        // A resumed thread keeps its public UUID and stores its next turns
+        // under a different history key. Reproduce a stale interruption.
+        store.close()
+        let segment=UUID().uuidString.lowercased()
+        let resumed=dir.appendingPathComponent("rollout-test-\(tid)_\(segment).jsonl")
+        let location=resumed.path.replacingOccurrences(of:"'",with:"''")
+        let recent=unix*1000+341
+        run(state,"ALTER TABLE threads ADD COLUMN recency_at_ms INTEGER")
+        run(state,"UPDATE threads SET recency_at_ms=\(recent),rollout_path='\(location)'")
+        run(history,"""
+            UPDATE thread_turns SET status='interrupted',started_at=\(unix-400),completed_at=\(unix-300);
+            INSERT INTO thread_turns VALUES ('\(segment)','\(turn)',1,\(unix),'completed',\(unix+30),\(offset));
+            """)
+        let joined=try evaluate(true).sessions
+        check(joined.count==1 && joined.first?.id==tid && joined.first?.status == .completed,
+              "the newer indexed segment supersedes a stale interruption even if the file is offloaded")
+        check(joined.first?.link?.absoluteString=="codex://threads/"+tid &&
+              joined.first?.updated.timeIntervalSince1970==Double(unix+30),"stable deep link and current completion date")
+        check(try evaluate().counter=="0","an old open item does not inflate the counter")
+        run(history,"UPDATE thread_turns SET status='interrupted' WHERE thread_id='\(segment)'")
+        check(try evaluate(true).sessions.first?.status == .interrupted,"a real latest interruption stays interrupted")
+        run(history,"UPDATE thread_turns SET status='failed' WHERE thread_id='\(segment)'")
+        check(try evaluate(true).sessions.first?.status == .failed,"a real latest error stays failed")
+        run(history,"UPDATE thread_turns SET status='inProgress',completed_at=NULL WHERE thread_id='\(segment)'")
+        run(history,"INSERT INTO thread_items VALUES ('\(segment)','\(turn)',1,'fileChange',NULL,'{\"status\":\"inProgress\"}');")
+        try (old+start+ask("resumed")+receipt("resumed")).write(to:resumed)
+        let continued=try evaluate(true)
+        check(continued.running.first?.action.label=="正在修改文件" && continued.counter=="1","segment action uses the current index")
+        check(continued.display == .mixed && continued.pendingCount==1,"questions on a resumed thread")
+        check(try evaluate().liveIDs==Set([tid]),"compact view and navigation keep the public ID")
+        run(history,"INSERT INTO thread_items VALUES ('\(segment)','\(turn)',2,'commandExecution',NULL,'{\"status\":\"waitingOnApproval\"}');")
+        check(try evaluate().display == .waiting,"segmented approval comes from the right turn")
+        run(state,"UPDATE threads SET recency_at_ms=\(recent+2000)")
+        check(try evaluate(true).sessions.first?.status == .interrupted,"reject another time")
+        run(state,"UPDATE threads SET recency_at_ms=\(recent),rollout_path='rollout-test-\(turn)_\(segment).jsonl'")
+        check(try evaluate(true).sessions.first?.status == .interrupted,"ignore unrelated owner")
+        run(state,"UPDATE threads SET rollout_path='\(location)'")
+        run(state,"INSERT INTO threads(id,name,archived) VALUES ('\(segment)','Demo',1)")
+        check(try evaluate(true).sessions.first?.status == .interrupted,"never borrow a different thread even with an identical title")
+        run(state,"DELETE FROM threads WHERE id='\(segment)'")
+        run(history,"UPDATE thread_turns SET started_at=\(unix+1),status='completed' WHERE thread_id='\(tid)'")
+        check(try evaluate(true).sessions.first?.status == .completed,"preserve newer canonical results")
     }
     static func main() throws {
         protocolChecks()

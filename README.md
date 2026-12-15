@@ -15,16 +15,16 @@ See how much of your weekly Codex limit is left and which threads need you, with
 Codex Notch follows your Mac’s preferred language. It uses Simplified Chinese for Chinese settings and English for all other languages. Reopen the app after changing the language.
 
 1. Start the Codex desktop app and sign in. Codex Notch looks for the local desktop process (`com.openai.codex`) and a compatible Codex CLI. It quits if the desktop app isn’t running.
-2. On **Apple silicon with macOS 13 or later**, download `CodexNotch-1.13.2-macOS-arm64.zip` from [Releases](https://github.com/TongRenAI/CodexNotch/releases), unzip it and move `CodexNotch.app` to your Applications folder.
+2. On **Apple silicon with macOS 13 or later**, download `CodexNotch-1.13.3-macOS-arm64.zip` from [Releases](https://github.com/TongRenAI/CodexNotch/releases), unzip it and move `CodexNotch.app` to your Applications folder.
 3. Open Codex Notch. Click the **left number** for usage, alerts and effects. Click the **right number** for recent threads. On a display without a camera cutout, look just below the menu bar.
 
 The download uses an ad hoc signature and has not been notarized by Apple. macOS may block it on first launch. Verify the download and follow [Apple’s guidance](https://support.apple.com/en-us/102445) if you trust the source. You can also build locally.
 
 ```sh
-shasum -a 256 ~/Downloads/CodexNotch-1.13.2-macOS-arm64.zip
+shasum -a 256 ~/Downloads/CodexNotch-1.13.3-macOS-arm64.zip
 ```
 
-The SHA-256 for the 1.13.2 app archive is `e52f5fb332be0dd000d587f18cb8219e7a0e062207b635ad15a777367f9e096d`.
+The SHA-256 for the 1.13.3 app archive is `f46a93aa115ac517bbd7100b2ffec2b9690be7620d7d796771487e86c83c4afa`.
 
 ## Read the indicators
 
@@ -65,7 +65,7 @@ Solid blue and gold lights pulse every 3 seconds. A new unread reply sends out t
 
 ### Recent threads and motion controls
 
-- **Recent** initially shows up to ten rows. Scroll for older threads. **Pending** and **Unread** locate the next match. Click a title to open that thread. A blue globe marks SSH threads, whose activity depends on the local desktop index.
+- **Recent** initially shows up to ten rows. Scroll for older threads. **Pending** and **Unread** locate the next match. Click a title to open that thread. When a thread resumes in a new history file, the app checks the thread ID and turn start time before displaying the newer result. A blue globe marks SSH threads, whose activity depends on the local desktop index.
 - In the list, a blue spinner means work is running. An orange speech bubble or hand means input or approval is pending. Gold dots mark unread rows. Gray checks and squares mean completed and interrupted. **A coral exclamation mark means the thread failed.**
 - The amber **Last command failed** message applies to a single step. It clears about 5 seconds after that step ended, or sooner if another action arrives. The timer beside it shows total elapsed time for the turn.
 - Click the **sparkles** button at the top of the left panel to pause indicator motion. With motion off or macOS Reduce Motion on, running threads show a static blue number, blocked threads keep the orange number and ring, and mixed activity keeps an orange number and a still segmented blue ring. Persistent lights remain visible. The button leaves notification and playback settings unchanged. Right-click either number to hide the notch for ten seconds.

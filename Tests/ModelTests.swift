@@ -197,7 +197,9 @@ struct ModelTests {
         expect(interleaved.filter { !$0.isRunning }.allSatisfy { $0.action == .working },"no action lookup on ended items")
         let ranked = try ended()
         expect(ranked.map { $0.id } == [id(10),id(9),id(11)],"ordered by recency")
-        expect(!ranked[0].timestamp(now:now).isEmpty && ranked[2].timestamp(now:now).contains("1970"),"local time and older years")
+        // Very early UTC timestamps can still be in the previous year locally.
+        let localYear = Calendar(identifier:.gregorian).component(.year,from:Date(timeIntervalSince1970:123))
+        expect(!ranked[0].timestamp(now:now).isEmpty && ranked[2].timestamp(now:now).hasPrefix(String(localYear)+"/"),"local time and older years")
         expect(ranked[0].timestamp(now:now.addingTimeInterval(86400)).hasPrefix("昨天"),"yesterday")
         for (n,caption) in [(3,"2 个运行中"),(2,"运行中"),(1,"空闲")] {
             sql(t,"UPDATE thread_turns SET status='completed', completed_at=1797229380 WHERE thread_id='\(id(n))' AND rollout_ordinal=(SELECT max(rollout_ordinal) FROM thread_turns WHERE thread_id='\(id(n))')")

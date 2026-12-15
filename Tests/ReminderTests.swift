@@ -201,10 +201,10 @@ struct ReminderTests {
         expect(visited.markRead(post,now:posted) && !visited.markRead(post,now:posted),"successful source open acknowledges immediately and once")
         expect(!visited.markRead(follow,now:now),"expired post cannot consume marker")
         let target = fresh![0].target!
+        fmt.timeZone = TimeZone(identifier:"Asia/Shanghai")!
         expect(fmt.string(from:target)=="2026-12-12 12:00:00","8 pm PST in December mapped to Beijing")
         expect(!fresh![0].relevant(at:target.addingTimeInterval(1)),"do not advertise expired window")
         let pacific = ResetPost(id:sourceID,link:linkBase,date:posted,text:"Global reset tomorrow around 4pm PT.")!
-        fmt.timeZone = TimeZone(identifier:"Asia/Shanghai")!
         expect(fmt.string(from:pacific.target!)=="2026-12-13 08:00:00" && pacific.approximate,"tomorrow in the speaker's timezone")
         expect(ResetPost(id:sourceID,link:linkBase,date:posted,text:"Tomorrow, we reset again. By EOD.")?.target==nil,"no invented time")
         expect(fresh![0].relevant(at:posted) && !fresh![0].relevant(at:now),"filter old signals")

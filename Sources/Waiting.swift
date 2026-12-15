@@ -28,6 +28,8 @@ struct TurnRequests {
     private typealias Fields=[String:Any]
     private static let replyStart="<send_user_message_question_reply>"
     private static let replyEnd="</send_user_message_question_reply>"
+    private static let questionMarker=Data("request_user_input".utf8)
+    private static let replyMarker=Data(replyStart.utf8)
     private static func identifier(_ value:Any?)->String? {
         if let number=value as? NSNumber,CFGetTypeID(number) != CFBooleanGetTypeID(),
            let n=Int64(number.stringValue),n>=0 {return "numeric:"+String(n)}
@@ -70,11 +72,13 @@ struct TurnRequests {
         guard header.contains("event_msg") || header.contains("response_item") else {return}
         if header.contains("response_item") {
             if header.contains("\"function_call\"") {
-                guard data.prefix(512).range(of:Data("request_user_input".utf8)) != nil else {return}
+                // Opaque metadata may precede the tool name by several KB.
+                // Search the bounded record, then verify its actual name below.
+                guard data.range(of:Self.questionMarker) != nil else {return}
             } else if header.contains("\"function_call_output\"") {
                 if requests.isEmpty {return}
             } else if header.contains("\"message\"") {
-                guard !requests.isEmpty, data.prefix(1024).range(of:Data(Self.replyStart.utf8)) != nil else {return}
+                guard !requests.isEmpty, data.range(of:Self.replyMarker) != nil else {return}
             } else {return}
         } else if !header.contains("task_") && !header.contains("turn_aborted") &&
                     !header.contains("approval") && !header.contains("permissions") &&

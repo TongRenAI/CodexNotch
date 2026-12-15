@@ -50,7 +50,7 @@ final class SessionStore {
     // Keep the activity line scoped to the current turn. Only query enum values
     // from public tool records. The result contains no command or message text.
     private static let actionQuery = """
-    SELECT item_type, completed_at_ms IS NOT NULL,
+    SELECT item_type, completed_at_ms,
       CASE WHEN item_type IN ('commandExecution','fileChange','webSearch','mcpToolCall','dynamicToolCall','imageGeneration')
              AND length(CAST(item_json AS BLOB)) < 1048576
            THEN json_extract(item_json,'$.status') END,
@@ -63,7 +63,7 @@ final class SessionStore {
       AND item_type NOT IN ('reasoning','rawResponseItem')
     ORDER BY rollout_ordinal DESC LIMIT 1
     """
-    private func latestAction(thread:String,turn:String) -> SessionAction {
+    private func latestAction(thread:String,turn:String,now:Date) -> SessionAction {
         guard let query = actionScan else { return .working }
         defer { sqlite3_reset(query) }
         let transient = unsafeBitCast(-1, to:sqlite3_destructor_type.self)
@@ -74,8 +74,9 @@ final class SessionStore {
             guard let data = sqlite3_column_text(query,i) else { return "" }
             return String(cString:data)
         }
-        return SessionAction.labelFor(kind:value(0),status:value(2),detail:value(3),
-                                      finished:sqlite3_column_int(query,1) != 0)
+        let age = sqlite3_column_type(query,1) == SQLITE_NULL ? nil :
+            now.timeIntervalSince1970 - sqlite3_column_double(query,1)/1000
+        return SessionAction.labelFor(kind:value(0),status:value(2),detail:value(3),completionAge:age)
     }
     init(home: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")) {
         self.home = home
@@ -235,7 +236,7 @@ final class SessionStore {
                                             project: project.isEmpty ? tr("本机","Local") : project,
                                             started: started > 0 ? Date(timeIntervalSince1970: started) : nil,
                                             updated: live ? updated : Date(timeIntervalSince1970:sqlite3_column_double(statement,8)),
-                                            action: expanded && live ? latestAction(thread:string(0),turn:string(6)) : .working,
+                                            action: expanded && live ? latestAction(thread:string(0),turn:string(6),now:now) : .working,
                                             status:status,
                                             recentAt:Date(timeIntervalSince1970:sqlite3_column_double(statement,9)),
                                             readMarker:marks.marker(thread:thread),

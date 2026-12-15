@@ -55,6 +55,23 @@ import SQLite3
         accept(event("request_user_input",["call_id":"wrong","turn_id":tid]))
         accept(event("function_call",["name":"exec_command","arguments":"request_user_input_async"],source:"response_item"))
         check(r.pending.isEmpty,"no automatic reviews, invalid questions or unrelated tool matches")
+        // Tool names and the reply envelope can appear after long metadata.
+        let padding=String(repeating:"x",count:4096)
+        func padded(_ value:Data)->Data {
+            let s=String(decoding:value,as:UTF8.self)
+            let parts=s.components(separatedBy:"\"payload\":{\"type\":\"")
+            precondition(parts.count==2)
+            let rest=parts[1]
+            let i=rest.firstIndex(of:",")!
+            return Data((parts[0]+"\"payload\":{\"type\":\""+String(rest[..<i])+",\"aux\":\""+padding+"\""+String(rest[i...])).utf8)
+        }
+        accept(padded(ask("after-metadata")))
+        accept(receipt("after-metadata"))
+        check(r.pending.first?.nonblocking==true,"late field after a long metadata prefix")
+        accept(padded(reply("after-metadata",[0])))
+        check(r.pending.isEmpty,"late matching answer clears the pending question")
+        accept(padded(event("function_call",["name":"exec_command","arguments":"request_user_input_async","call_id":"ordinary"],source:"response_item")))
+        check(r.pending.isEmpty,"mentions in ordinary tool arguments are not questions")
         accept(ask("a",2))
         accept(receipt("a"))
         check(r.pending==[WaitRequest(kind:.input,id:turn+"/a",since:now,nonblocking:true)],"delivery receipt is not a reply")
@@ -88,7 +105,7 @@ import SQLite3
         check(r.pending.count==1,"integer request ID")
         accept(event("request_permissions_response",["request_id":42]))
         check(r.pending.isEmpty,"integer request resolved")
-        check(SessionAction.labelFor(kind:"commandExecution",status:"waitingOnApproval",detail:"",finished:true).label=="已运行命令","no stale approval label")
+        check(SessionAction.labelFor(kind:"commandExecution",status:"waitingOnApproval",detail:"",completionAge:15).label=="已运行命令","no stale approval label")
         accept(ask("c",2))
         accept(reply("c",[1,0]))
         check(r.pending.isEmpty,"out-of-order group")

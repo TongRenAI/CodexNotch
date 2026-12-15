@@ -12,31 +12,78 @@ See how much of your weekly Codex limit is left and which threads need you, with
 
 ## Get started
 
+Codex Notch follows your Mac’s preferred language. It uses Simplified Chinese for Chinese settings and English for all other languages. Reopen the app after changing the language.
+
 1. Start the Codex desktop app and sign in. Codex Notch looks for the local desktop process (`com.openai.codex`) and a compatible Codex CLI. It quits if the desktop app isn’t running.
-2. On **Apple silicon with macOS 13 or later**, download `CodexNotch-1.13-macOS-arm64.zip` from [Releases](https://github.com/TongRenAI/CodexNotch/releases), unzip it and move `CodexNotch.app` to your Applications folder.
+2. On **Apple silicon with macOS 13 or later**, download `CodexNotch-1.13.2-macOS-arm64.zip` from [Releases](https://github.com/TongRenAI/CodexNotch/releases), unzip it and move `CodexNotch.app` to your Applications folder.
 3. Open Codex Notch. Click the **left number** for usage, alerts and effects. Click the **right number** for recent threads. On a display without a camera cutout, look just below the menu bar.
 
 The download uses an ad hoc signature and has not been notarized by Apple. macOS may block it on first launch. Verify the download and follow [Apple’s guidance](https://support.apple.com/en-us/102445) if you trust the source. You can also build locally.
 
 ```sh
-shasum -a 256 ~/Downloads/CodexNotch-1.13-macOS-arm64.zip
+shasum -a 256 ~/Downloads/CodexNotch-1.13.2-macOS-arm64.zip
 ```
 
-The SHA-256 for the 1.13 app archive is `d8eacf9db281267fa9002f3430208d0d28d685e5b3b7336b91f6a72a1fde20da`.
+The SHA-256 for the 1.13.2 app archive is `e52f5fb332be0dd000d587f18cb8219e7a0e062207b635ad15a777367f9e096d`.
 
 ## Read the indicators
 
-| Signal | Meaning |
+**The left side shows weekly usage. The right side shows thread activity.** Click an orange number and choose **Pending** to find a request. A gold dot points to **Unread**.
+
+![Weekly limits, reset credits and public news on the left. Running, waiting, unread, idle and unknown states on the right.](Docs/indicators-en.png)
+
+### Left · Weekly limit and alerts
+
+| Number, ring or light | Meaning |
 | --- | --- |
-| Left number | Weekly percentage remaining. Yellow at 25% or less, red at 10% or less. A stale reading can also turn yellow. |
-| Left dots | A newly detected credit briefly flashes green. Yellow and red mark 7 and 3 days to expiry. A blue dot marks public reset news. A hollow blue dot means you’ve seen it. |
-| Blue number and moving ring | A task is running. The number counts unfinished threads, including any waiting for you. |
-| Orange number | Check **Pending**. A stationary orange ring means every active thread is blocked. A moving blue ring means work can continue, including a thread with an asynchronous question. A reply may take a moment to sync. |
-| Gold dot | An unread thread. When nothing is running, a gold zero means unread and a gray zero means all read. |
+| White number and mint ring | 26% to 100% left. A longer arc means more remaining. The dark gray track shows the portion used. |
+| Amber number and ring | 11% to 25% left. A refresh error or a reading over 7 minutes old also turns a still-valid value amber, regardless of the percentage. |
+| Coral number and ring | 0% to 10% left. At zero, only the track and the coral number remain. |
+| White or amber `—` with a gray track | White while waiting for a reading, amber for stale data or an error. A reading disappears at its reset time or when it reaches 30 minutes old. |
+| Mint, amber or coral dot | A new reset credit briefly shows a mint dot. The dot turns amber when the first credit enters its last 7 days and coral in the last 3 days. Used and expired credits drop out. |
+| Solid or hollow blue light | With reset news enabled, a solid blue light marks an unread public post. It becomes hollow after the post is visible in the left panel for at least a second or you open the original. It disappears when the post expires. |
 
-**Recent** initially shows up to ten rows. Scroll for older threads. **Pending** and **Unread** locate the next matching row without opening it. Click a title to open its thread in Codex. Local and indexed SSH threads share one list. Remote activity depends on the local desktop index.
+Thread activity leaves this side still. With motion enabled and the left panel closed, new credits, crossings of the 7-day and 3-day thresholds and new posts can each trigger three pulses. A credit dot sits above the news light when both appear. Credit markers work independently of system notifications. Check your own usage to confirm a public reset reached your account.
 
-Click the **sparkles** button at the top of the left panel to pause indicator motion. This leaves static markers, alerts and completion playback independent. Right-click a number to hide the panel for ten seconds.
+### Right · Activity, requests and unread replies
+
+The number counts all unfinished threads, including those waiting for you. Each counts once, up to `99+`. **The number’s color tells you whether you’re needed. The ring tells you whether work is continuing.**
+
+| Number, ring or light | Meaning |
+| --- | --- |
+| Blue number and spinning blue ring | Work is running. Both pulse from light to deep blue every 3.6 seconds. The ring turns once every 1.8 seconds. Seven tapering dashes follow the leading arc, leaving a 1/16-turn gap. |
+| Orange number and stationary orange ring | All unfinished threads are waiting for input or approval. Choose **Pending** to find one. |
+| Orange number and spinning blue ring | A request is pending while work continues. A single thread can ask a question and keep going. A reply may take a moment to sync. |
+| Gold dot at the top right | Codex reports an unread thread. The dot can sit beside a blue or orange number. |
+| Gold `0` with a gold dot | Idle with unread replies. The number stays still. |
+| Gray `0` | Idle with no known unread replies. The gold dot stays off if sidebar read status is unavailable. |
+| Gray or amber `—` | Gray while loading, amber when thread status is unavailable. |
+
+A new request makes the orange number blink three times, then pulse every 4.8 seconds. If the request is still pending after 5 minutes, the number blinks three more times. A browser permission prompt may leave the number blue if Codex records no recognizable waiting event.
+
+Solid blue and gold lights pulse every 3 seconds. A new unread reply sends out three gold ripples. If the thread remains unread and you haven’t checked **Recent** in 30 minutes, the ripples repeat once. Opening the list acknowledges the reminder. Codex controls the read status.
+
+### Recent threads and motion controls
+
+- **Recent** initially shows up to ten rows. Scroll for older threads. **Pending** and **Unread** locate the next match. Click a title to open that thread. A blue globe marks SSH threads, whose activity depends on the local desktop index.
+- In the list, a blue spinner means work is running. An orange speech bubble or hand means input or approval is pending. Gold dots mark unread rows. Gray checks and squares mean completed and interrupted. **A coral exclamation mark means the thread failed.**
+- The amber **Last command failed** message applies to a single step. It clears about 5 seconds after that step ended, or sooner if another action arrives. The timer beside it shows total elapsed time for the turn.
+- Click the **sparkles** button at the top of the left panel to pause indicator motion. With motion off or macOS Reduce Motion on, running threads show a static blue number, blocked threads keep the orange number and ring, and mixed activity keeps an orange number and a still segmented blue ring. Persistent lights remain visible. The button leaves notification and playback settings unchanged. Right-click either number to hide the notch for ten seconds.
+
+<details>
+<summary>Exact colors on both sides (sRGB)</summary>
+
+| Element | Colors |
+| --- | --- |
+| Regular quota number and track | `#F5F7FB` and `#3C4044` |
+| Mint, amber and coral | `#65E3BE`, `#FFD080` and `#FF897D` |
+| Blue light, core and static blue number | `#83BEFF` with a `#D0E9FF` core. Static numbers use `#83BEFF`. |
+| Running pulse | `#9EDBFF` ↔ `#1471E6` |
+| Waiting pulse and static orange | `#FFB553` ↔ `#DB5610`, static `#FF903C`, orange ring at 84% opacity |
+| Unread gold and core | `#FFC060` and `#FFF1B2` |
+| Idle and loading gray | `#989DAA` |
+
+</details>
 
 ## Completion effects
 
@@ -65,13 +112,13 @@ Swipe, use the wheel, drag the cards or scrub the bar. The strip stops wherever 
   </tr>
 </table>
 
-Autoplay is on by default. Completions close together share one playback within a 20-second window. The transparent overlay passes clicks through and respects Reduce Motion. The UI uses Simplified Chinese for Chinese language settings and English otherwise. Relaunch to pick up a language change.
+Autoplay is on by default. Completions close together share one playback within a 20-second window. The transparent overlay passes clicks through and respects Reduce Motion.
 
 ## Alerts and privacy
 
 Both notification switches start **off**. Grant notification permission only if you want alerts.
 
-- **Reset credits** uses the available credits and expiry dates reported by the client. It checks at 10:10 and 14:10 local time while running and schedules local reminders 7 and 3 days before expiry. It never redeems credits.
+- **Reset credit reminders** use the available credits and expiry dates reported by the client. While running, Codex Notch checks at 10:10 and 14:10 local time and schedules reminders 7 and 3 days before expiry. It never redeems credits.
 - **Reset news** checks [Codex Reset](https://codex-reset.com/) about every ten minutes and [Codex Radar](https://codexradar.com/) about every thirty minutes for identifiable [Tibo posts](https://x.com/thsottiaux). Public news can be late or incomplete. Confirm your own allowance in [usage settings](https://chatgpt.com/settings/usage).
 - **Local data** includes read-only Codex indexes under `~/.codex`, recent titles, active-turn event records, sidebar read markers and desktop completion logs. Usage comes from `account/rateLimits/read` through the signed-in local CLI. No extra API key is needed. The optional public-feed requests carry no account, usage or thread data. There is no analytics service.
 - This tool depends on internal desktop formats. If they change, indicators may be incomplete or unavailable. A dash indicates unknown data. If you share a screenshot, remove real thread names and project details first.

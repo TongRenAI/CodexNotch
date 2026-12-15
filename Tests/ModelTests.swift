@@ -115,9 +115,24 @@ struct ModelTests {
         expect(before.allSatisfy { $0.action == .working },"folded sessions omit action descriptions")
         let detail = try details()
         expect(detail.map { $0.action.label } == ["已运行命令","正在运行命令","已搜索网页"],"independent activity by turn")
-        sql(t,"UPDATE thread_items SET completed_at_ms=456,item_json='{\"status\":\"failed\"}' WHERE thread_id='\(id(2))'")
+        sql(t,"UPDATE thread_items SET completed_at_ms=\(Int64(now.timeIntervalSince1970*1000)),item_json='{\"status\":\"failed\"}' WHERE thread_id='\(id(2))'")
         let changed = try details()
-        expect(changed[1].action.warning && changed[1].action.label == "命令执行失败","failure is not success")
+        expect(changed[1].action.warning && changed[1].action.label == "上条命令失败","fresh step failure")
+        func atOffset(_ seconds:TimeInterval) throws -> Session {
+            try reader.read(now:now.addingTimeInterval(seconds),expanded:true).first { $0.id==id(2) }!
+        }
+        expect(try atOffset(4.99).action.warning,"a brief failure remains visible")
+        expect(try atOffset(5).action == .working,"warning expires at five seconds")
+        let later = try atOffset(20)
+        expect(later.action == .working && later.executing,"a delayed index cannot hold a running thread in error")
+        expect(try atOffset(-60).action == .working,"no future warning after a clock change")
+        expect(try reader.read(now:now.addingTimeInterval(20),expanded:true).first { $0.id==id(11) }?.status == .failed,
+               "terminal failure stays visible")
+        record(2,1,2,"commandExecution",#"{"status":"inProgress"}"#,false)
+        expect(try atOffset(1).action.label == "正在运行命令","new work replaces a recent failure immediately")
+        expect(SessionAction.labelFor(kind:"fileChange",status:"error",detail:"",completionAge:0.1).warning,"recent edit failure")
+        expect(SessionAction.labelFor(kind:"mcpToolCall",status:"error",detail:"",completionAge:8) == .working,"old tool failure")
+        expect(SessionAction.labelFor(kind:"commandExecution",status:"failed",detail:"",completionAge:nil) == .working,"missing timestamp cannot pin a warning")
         record(3,1,2,"userMessage","{}")
         expect(try details()[2].action == .working,"new input resets old action")
         record(1,2,3,"commandExecution",#"{"status":"completed","commandActions":[{"type":"read"}]}"#)

@@ -7,11 +7,15 @@ struct SessionAction: Equatable {
     var warning = false
     static let working = SessionAction(label:tr("正在处理","Working"))
 
-    static func labelFor(kind: String, status: String, detail: String, finished: Bool) -> SessionAction {
+    static func labelFor(kind: String, status: String, detail: String, completionAge: TimeInterval?) -> SessionAction {
+        let finished = completionAge != nil
         if ["failed","error"].contains(status) {
+            // Some commands enter the index only when they finish. Never let a
+            // previous step look like a persistent failure of a running thread.
+            guard let age = completionAge, (0..<5).contains(age) else { return .working }
             switch kind {
-            case "commandExecution": return SessionAction(label:tr("命令执行失败","Command failed"),warning:true)
-            case "fileChange": return SessionAction(label:tr("文件修改失败","Edit failed"),warning:true)
+            case "commandExecution": return SessionAction(label:tr("上条命令失败","Last command failed"),warning:true)
+            case "fileChange": return SessionAction(label:tr("上次修改失败","Last edit failed"),warning:true)
             default: return SessionAction(label:tr("上一步未成功","Last step failed"),warning:true)
             }
         }

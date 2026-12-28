@@ -1,5 +1,65 @@
 import Foundation
 
+/// Local presentation only. A skipped async question may have no dismissal
+/// event, even though delivery succeeded. Never resolve a request in Codex.
+struct QuestionReminders {
+    private static let storageKey = "ignoredQuestionDigests.v1"
+    private static let limit = 256
+    private let defaults:UserDefaults?
+    private var ignored:[String]
+
+    init(defaults:UserDefaults? = nil) {
+        self.defaults=defaults
+        let saved=defaults?.stringArray(forKey:Self.storageKey) ?? []
+        ignored=Array(saved.suffix(Self.limit).filter{$0.utf8.count==64})
+    }
+
+    private func digest(_ session:String,_ request:WaitRequest)->String {
+        QuotaSnapshot.digest("async-question\0"+session+"\0"+request.id)
+    }
+
+    /// Apply on the main thread after each read, including reads that were
+    /// already in flight during a click. Keep the raw event cursor untouched.
+    func display(_ rows:[Session])->Activity {
+        guard !ignored.isEmpty else {return .ready(rows)}
+        var visible=rows
+        for i in rows.indices where rows[i].isRunning && !rows[i].pending.isEmpty {
+            let row=rows[i]
+            for request in row.pending where request.canIgnore && ignored.contains(digest(row.key,request)) {
+                visible[i].ignoredQuestions.append(request)
+            }
+            if !visible[i].ignoredQuestions.isEmpty {
+                let muted=visible[i].ignoredQuestions
+                visible[i].pending.removeAll {muted.contains($0)}
+            }
+        }
+        return .ready(visible)
+    }
+
+    /// Check again at activation. A reply, a different turn, or a second
+    /// press on the old menu must never dismiss a replacement question.
+    mutating func perform(_ choice:QuestionChoice,on activity:inout Activity)->Bool {
+        guard case .ready(var rows)=activity,
+              let i=rows.firstIndex(where:{$0.key==choice.session}),
+              rows[i].questionChoices.contains(choice) else {return false}
+        let key=digest(choice.session,choice.request)
+        if choice.ignored {
+            ignored.removeAll{$0==key}
+            rows[i].ignoredQuestions.removeAll{$0==choice.request}
+            rows[i].pending.append(choice.request)
+        } else {
+            ignored.append(key)
+            if ignored.count>Self.limit {ignored.removeFirst()}
+            rows[i].pending.removeAll{$0==choice.request}
+            rows[i].ignoredQuestions.append(choice.request)
+        }
+        if ignored.isEmpty {defaults?.removeObject(forKey:Self.storageKey)}
+        else {defaults?.set(ignored,forKey:Self.storageKey)}
+        activity = .ready(rows)
+        return true
+    }
+}
+
 /// Numbers, activity arc and both message indicators have independent clocks.
 enum IndicatorTiming {
     static let cycle:TimeInterval = 3.6

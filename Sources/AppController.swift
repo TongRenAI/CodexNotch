@@ -33,6 +33,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let activityQueue = DispatchQueue(label:"local.codexnotch.sessions",qos:.utility)
     private let quotaQueue = DispatchQueue(label:"local.codexnotch.quota",qos:.utility)
     private let store = SessionStore()
+    private let sshActivity = SSHActivity()
     private let client = QuotaClient()
     private let completion = CompletionMonitor()
     private let fireworks = FireworksPlayer()
@@ -59,6 +60,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var effect = CompletionEffect.restored(UserDefaults.standard.string(forKey:"v17.effect"))
     private var library = EffectLibrary(hidden:UserDefaults.standard.stringArray(forKey:"v19.hidden") ?? [])
     private var signals = IndicatorSignals()
+    private lazy var questions = QuestionReminders(defaults:verify ? nil:.standard)
     private var breathOrigin:CFTimeInterval?
     private var animateIndicators = !UserDefaults.standard.bool(forKey:"v18.disableIndicatorMotion")
     private var canAnimate:Bool { animateIndicators && !fireworks.reduced && !idle && !avoiding }
@@ -130,6 +132,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         view.clear.invoke = { [weak self] in self?.avoid() }
         view.openThread = { [weak self] session in self?.jump(to: session) }
+        view.recent.ignoreQuestion = { [weak self] choice in self?.changeQuestion(choice) }
+        view.recent.questionMenu = { [weak self] row, choices in
+            guard let self,!choices.isEmpty,self.page == .sessions else {return}
+            self.present(self.makeQuestionMenu(choices),from:row)
+        }
         view.recent.retry.invoke = { [weak self] in
             self?.lastSessionCheck = .distantPast
             self?.tick()
@@ -181,6 +188,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc private func resume() {
         idle = false
+        state.now = Date()
         nextHandoff = .distantPast
         nextRequest = .distantPast
         checkPermission()
@@ -230,6 +238,34 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menuOpen = false
         if didExpand { panel.makeKey() }
     }
+    private func makeQuestionMenu(_ choices:[QuestionChoice])->NSMenu {
+        let menu=NSMenu(title:tr("提问提醒","Question reminders"))
+        for (index,choice) in choices.enumerated() {
+            if index>0 && choice.ignored != choices[index-1].ignored {menu.addItem(.separator())}
+            let action=choice.ignored ? tr("恢复提问提醒","Restore reminder"):tr("忽略本次提问","Ignore question")
+            let time=choice.request.since.map {Readout.questionClock.string(from:$0)}
+            let suffix=time.map{" · "+$0} ?? ""
+            let title=action+suffix
+            let unique=menu.item(withTitle:title) == nil ? title:title+" (\(index+1))"
+            let item=menu.addItem(withTitle:unique,action:#selector(questionSelected(_:)),keyEquivalent:"")
+            item.representedObject=choice
+            item.target=self
+        }
+        return menu
+    }
+    @objc private func questionSelected(_ sender:NSMenuItem) {
+        if let choice=sender.representedObject as? QuestionChoice {changeQuestion(choice)}
+    }
+    private func changeQuestion(_ choice:QuestionChoice) {
+        guard page == .sessions else {return}
+        guard questions.perform(choice,on:&state.activity) else {
+            flash(tr("该提问的状态已更新","Question status changed"))
+            return
+        }
+        paint()
+        flash(choice.ignored ? tr("已恢复提问提醒","Reminder restored")
+                             : tr("已忽略，右键该行可恢复","Ignored. Right-click the row to undo."))
+    }
     @objc private func toggleFireworks() {
         guard !verify else { return }
         automaticFireworks.toggle()
@@ -272,7 +308,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         else if breathOrigin == nil { breathOrigin = CACurrentMediaTime() }
         let origin = breathOrigin ?? 0
         // Starting, finishing and switching sessions never animate the quota.
-        if !enabled || page == .reminders { view.left.clearHint() }
+        if !enabled || page == .reminders || (view.left.shownCue == .news && view.left.newsLight == nil) {
+            view.left.clearHint()
+        }
         view.right.synchronize(breathing:live,origin:origin,
                                clearHint:!enabled || page == .sessions || !state.readStateAvailable ||
                                 state.activity.unreadCount == 0)
@@ -324,6 +362,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     private func jump(to session: Session) {
+        guard !verify else {framesOK=false;return}
         guard let url = session.link, NSWorkspace.shared.open(url) else {
             view.hint = tr("无法打开此会话","Couldn’t open this thread")
             return
@@ -378,12 +417,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func readActivity() {
         reading = true
         let running = NSRunningApplication.runningApplications(withBundleIdentifier:HostLifetime.desktopID)
-        let launch = running.compactMap(\.launchDate).min()
-        let closed = running.isEmpty
+            .filter{!$0.isTerminated && $0.processIdentifier>0}
+        let host = running.min{($0.launchDate ?? .distantFuture)<($1.launchDate ?? .distantFuture)}
+        let launch=host?.launchDate, pid=host?.processIdentifier
         let expanded = showingList
         activityQueue.async { [weak self] in
             guard let self else { return }
-            let result = try? self.store.read(desktopLaunch:launch,desktopClosed:closed,expanded:expanded)
+            let now=Date()
+            let hints=self.sshActivity.poll(now:now,pid:pid,launch:launch)
+            let result = try? self.store.read(now:now,desktopLaunch:launch,desktopClosed:pid==nil,
+                                              expanded:expanded,sshRuns:hints)
             let marksAvailable = self.store.readStateAvailable
             DispatchQueue.main.async {
                 self.reading = false
@@ -396,7 +439,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 let previousAvailability = self.state.readStateAvailable
                 let waiting = self.state.waitingForList
                 if let sessions = result {
-                    self.state.activity = .ready(sessions)
+                    self.state.activity = self.questions.display(sessions)
                     self.state.readStateAvailable = marksAvailable
                     self.state.waitingForList = false
                     self.lastGood = Date()
@@ -557,6 +600,29 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             state.activity.display == .running && view.right.inputAnimation == nil
         print("input: stopped+locatable=\(paused), mixed=\(mixed), resumed=\(answered)")
         framesOK = framesOK && paused && mixed && answered
+        // Send an actual panel click. Verification uses in-memory preferences
+        // and synthetic rows, and cannot follow a chat link even on a mis-hit.
+        let first=WaitRequest(kind:.input,id:"demo/one",since:state.now.addingTimeInterval(-139),nonblocking:true)
+        let second=WaitRequest(kind:.input,id:"demo/two",since:state.now,nonblocking:true)
+        items[1].pending=[first]
+        items[lastIndex].status = .running
+        state.activity=questions.display(items)
+        paint()
+        if let button=view.recent.rows[1]?.ignoreButton,!button.isHidden {testPress(button)}
+        let questionMuted=state.activity.display == .running && state.activity.counter=="2" &&
+            state.activity.pendingCount==0 && view.recent.waiting.isHidden && view.recent.rows[1]?.ignoreButton.isHidden==true &&
+            state.activity==questions.display(items) && view.right.inputAnimation==nil && lamp.kind == .unread
+        items[1].pending.append(second)
+        state.activity=questions.display(items)
+        paint()
+        let again=state.activity.pendingCount==1 && view.recent.rows[1]?.entry.pending==[second]
+        let menu=makeQuestionMenu(state.activity.sessions[1].questionChoices)
+        if let undo=menu.items.last {questionSelected(undo)}
+        let restored=state.activity.sessions[1].pending.count==2 && questions.display(items) == .ready(items)
+        print("async question: ignored=\(questionMuted), next=\(again), restored=\(restored)")
+        framesOK = framesOK && questionMuted && again && restored
+        items[1].pending=[]
+        items[lastIndex].status = .completed
         items[1].status = .completed
         state.activity = .ready(items)
         paint()
@@ -721,6 +787,7 @@ private extension AppController {
         }
         publicFeed.changed = { [weak self] post,date,source in
             guard let self, self.view.preferences.newsAlerts else { return }
+            self.state.now = Date()
             self.view.preferences.fetching = false
             self.view.preferences.newsChecked = date
             self.view.preferences.newsSource = source
@@ -788,7 +855,7 @@ private extension AppController {
         if view.preferences.receipts.observe(post,displayed:visible,now:now) {saveNewsReceipts()}
     }
     func showNews() {
-        guard let post = view.preferences.latest,post.relevant(at:Date()) else {
+        guard let post = view.preferences.visiblePost(at:Date()) else {
             let menu = NSMenu(title:tr("公开重置消息","Public reset news"))
             menu.autoenablesItems = false
             let heading = menu.addItem(withTitle:tr("开启后查公开来源，不上传账号信息","Uses public feeds when enabled. No account data is sent."),action:nil,keyEquivalent:"")

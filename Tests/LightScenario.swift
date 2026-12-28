@@ -5,10 +5,10 @@ enum LightScenario {
     static let timeline:[Double]=[0,1.5,4.7,7.7,10.85,14.05,16]
     static let reference=Date(timeIntervalSince1970:1797300000)
     static let post:ResetPost={
-        let stamp=reference.addingTimeInterval(-23.75*3600)
+        let stamp=reference.addingTimeInterval(-15*60)
         let number=(UInt64(stamp.timeIntervalSince1970*1000)-1288834974657)<<22
         return ResetPost(id:String(number),link:"https://x.com/thsottiaux/status/\(number)",
-                         date:stamp,text:"Reset landed.")!
+                         date:stamp,text:"Reset in 30 minutes.")!
     }()
     static func model(_ phase:Int)->(Readout,ReminderPresentation) {
         let start=reference

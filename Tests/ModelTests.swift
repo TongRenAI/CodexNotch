@@ -270,6 +270,35 @@ struct ModelTests {
         expect(indexed[0].link?.absoluteString=="codex://threads/"+id(201),"SSH thread UUID link")
         expect(indexed[0].status == .indexedSSH && !indexed[0].isRunning,"index alone never asserts completed or running")
         expect(try reader.read(now:now).map(\.id)==[id(160)],"no remote guesses without the activity table")
+        // Old catalog, fresh desktop turn metadata, no active_chat_turns row.
+        let launched=now.addingTimeInterval(-3600)
+        let sshStart=now.addingTimeInterval(-240)
+        let sshRun=SSHRun(started:sshStart,observed:now.addingTimeInterval(-1),turn:UUID())
+        let hints=Dictionary(uniqueKeysWithValues:(201...206).map{(id($0),sshRun)})
+        func withSSH(_ expanded:Bool=false) throws -> Activity {
+            .ready(try reader.read(now:now,desktopLaunch:launched,expanded:expanded,sshRuns:hints))
+        }
+        sql(catalog,"UPDATE local_thread_catalog SET source_updated_at=1797229079,source_recency_at=1797229000 WHERE thread_id='\(id(201))'")
+        let fallback=try withSSH(),sshDetail=try withSSH(true)
+        expect(fallback.counter=="2" && fallback.liveIDs==sshDetail.liveIDs && sshDetail.sessions.count==3,
+               "fallback works folded and expanded, even if optional activity table is missing")
+        expect(fallback.running.compactMap(\.hostID)==["remote-ssh-discovered:lab"],
+               "skip hidden, child, non-SSH and unknown-origin rows")
+        let activeSSH=sshDetail.sessions.first{$0.id==id(201)}
+        expect(activeSSH?.started==sshStart && activeSSH?.elapsed(at:now)=="04:00" &&
+               activeSSH?.link?.absoluteString=="codex://threads/"+id(201),"keep the remote start and stable link")
+        expect(try reader.read(now:now,desktopClosed:true,expanded:true,sshRuns:hints).isEmpty,
+               "no stream activity with a closed desktop")
+        expect(try reader.read(now:now,desktopLaunch:now,sshRuns:hints).map(\.id)==[id(160)],
+               "ignore a previous launch")
+        expect(try reader.read(now:now,sshRuns:hints).map(\.id)==[id(160)],"unknown desktop cannot supply evidence")
+        sql(catalog,"UPDATE local_thread_catalog SET source_updated_at=1797229380,source_recency_at=1797229140 WHERE thread_id='\(id(201))'")
+        expect(try withSSH().counter=="1","catalog caught up to a turn with no completion notification")
+        expect(try withSSH(true).sessions.first{$0.id==id(201)}?.status == .indexedSSH,"keep historical SSH row after catch-up")
+        let clipped=SSHRun(started:sshRun.observed,observed:sshRun.observed,turn:sshRun.turn)
+        expect(try reader.read(now:now,desktopLaunch:launched,sshRuns:[id(201):clipped]).map(\.id)==[id(160)],
+               "a completed turn stays retired even when only its last progress is in the startup log tail")
+        sql(catalog,"UPDATE local_thread_catalog SET source_updated_at=1797229379,source_recency_at=1797229375 WHERE thread_id='\(id(201))'")
         sql(catalog,"""
             CREATE TABLE active_chat_turns(thread_id TEXT, observed_at_ms INTEGER);
             INSERT INTO active_chat_turns VALUES ('\(id(201))',1797229378000),('\(id(201))',1797229379000),
@@ -280,11 +309,15 @@ struct ModelTests {
         expect(latest[2].status == .indexedSSH,"stale SSH marker ignored")
         let compact = Activity.ready(try reader.read(now:now))
         expect(compact.counter=="2" && compact.liveIDs == Activity.ready(latest).liveIDs,"folded and expanded counts agree")
+        let overlap=try withSSH()
+        expect(overlap.counter=="2" && overlap.running.first{$0.id==id(201)}?.elapsed(at:now)=="00:01",
+               "activity table and log evidence count the same remote chat only once")
         expect(try reader.read(now:now,desktopLaunch:now.addingTimeInterval(10)).isEmpty,"restart rejects stale SSH activity")
         expect(try reader.read(now:now,desktopClosed:true,expanded:true).isEmpty,"desktop is closed")
         sql(catalog,"INSERT INTO local_thread_catalog VALUES ('ssh:work','\(id(201))','同一编号','/tmp/Gallery',1797229370,0,'vscode','user',0)")
         let collisions = try all().filter{$0.id==id(201)}
         expect(collisions.count==2 && collisions[0].key != collisions[1].key && collisions.allSatisfy{!$0.isRunning},"no cross-host activity confusion")
+        expect(try withSSH().counter=="1","hostless log metadata cannot resolve a multi-host collision")
         let prefs = base.appendingPathComponent(".codex-global-state.sqlite")
         expect(!FileManager.default.fileExists(atPath:prefs.path),"no settings DB created while reading")
         expect(!reader.readStateAvailable && collisions.allSatisfy { $0.readMarker == .unknown },"no false read state")

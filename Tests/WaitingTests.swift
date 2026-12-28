@@ -117,6 +117,92 @@ import SQLite3
     static func makeSession(_ id:String,_ prompts:[WaitRequest]=[])->Session {
         Session(id:id,name:id,project:"test",started:now,updated:now,pending:prompts)
     }
+    private final class Preferences:UserDefaults {
+        var values=[String:[String]]()
+        override func stringArray(forKey key:String)->[String]? {values[key]}
+        override func set(_ value:Any?,forKey key:String) {values[key]=value as? [String]}
+        override func removeObject(forKey key:String) {values[key]=nil}
+    }
+    static func ignoreChecks() {
+        let saved=Preferences()
+        var reminders=QuestionReminders(defaults:saved)
+        var stream=TurnRequests(thread:tid,turn:turn)
+        func accept(_ data:Data) {stream.accept(data,iso:iso,now:now)}
+        accept(start)
+        for id in ["first","second"] {
+            accept(ask(id,2))
+            accept(receipt(id))
+            accept(reply(id,[1,0]))
+        }
+        accept(ask("third",2))
+        accept(receipt("third"))
+        let request=stream.pending[0]
+        var question=makeSession(tid,stream.pending)
+        question.readMarker = .unread
+        let other=makeSession("other")
+        let rows=[question,other]
+        var view=reminders.display(rows)
+        let choice=view.sessions[0].questionChoices[0]
+        var signals=IndicatorSignals()
+        check(view.display == .mixed && view.pendingCount==1 && view.counter=="2","two active, one async prompt")
+        check(signals.needsInput(view,now:now),"arrival still flashes")
+        check(question.waitDuration(at:now.addingTimeInterval(139))=="02:19","unanswered prompts have no timeout")
+        check(reminders.perform(choice,on:&view),"ignore selected question")
+        check(!reminders.perform(choice,on:&view),"repeated action cannot undo itself")
+        check(view.display == .running && view.pendingCount==0 && view.counter=="2" && view.unreadCount==1,
+              "only the local attention state changes")
+        check(view.sessions[0].waitingLabel==nil && view.sessions[0].action==question.action,"restore running detail")
+        check(stream.pending==[request] && question.pending==[request],"the event ledger is unmodified")
+        check(view==reminders.display(rows) && view.compact.sessions==Array(reminders.display(Array(rows.reversed())).compact.sessions.reversed()),
+              "compact refresh and reordered snapshots respect dismissal")
+        check(!signals.needsInput(reminders.display(rows),now:now.addingTimeInterval(300)),
+              "no five-minute nudge after ignore")
+        check(saved.values.count==1 && saved.values.values.first?.count==1 &&
+              saved.values.values.first?.first?.range(of:"^[a-f0-9]{64}$",options:.regularExpression) != nil,
+              "persist only one opaque digest")
+        var restarted=QuestionReminders(defaults:saved)
+        check(restarted.display([]).pendingCount==0 && restarted.display(rows)==view,"restart and cursor warm-up")
+        let restore=view.sessions[0].questionChoices[0]
+        var stale=Activity.ready([other])
+        check(!restarted.perform(restore,on:&stale),"closed row is not restorable")
+        check(restarted.perform(restore,on:&view) && view == .ready(rows) && saved.values.isEmpty,
+              "undo only while this exact question is still open")
+        check(restarted.perform(choice,on:&view),"re-ignore")
+        var remote=question
+        remote.hostID="remote-ssh-discovered:demo"
+        let isolated=restarted.display([question,remote,makeSession("sibling",[request])])
+        check(isolated.pendingCount==2 && !isolated.sessions[0].needsUser && isolated.sessions[1].needsUser,
+              "other hosts and other threads still alert")
+        accept(reply("third",[0]))
+        check(restarted.display([makeSession(tid,stream.pending)]).pendingCount==0,"partial reply does not re-arm")
+        accept(ask("fourth"))
+        accept(receipt("fourth"))
+        let followup=restarted.display([makeSession(tid,stream.pending)])
+        check(followup.pendingCount==1 && followup.sessions[0].pending.map(\.id)==[turn+"/fourth"] &&
+              signals.needsInput(followup,now:now.addingTimeInterval(310)),"new question in same turn alerts")
+        accept(reply("third",[1]))
+        var afterReply=restarted.display([makeSession(tid,stream.pending)])
+        check(!restarted.perform(restore,on:&afterReply) && !restarted.perform(choice,on:&afterReply) &&
+              afterReply.pendingCount==1,"stale menu never applies to a replacement")
+        accept(reply("fourth",[0]))
+        check(restarted.display([makeSession(tid,stream.pending)]).sessions[0].questionChoices.isEmpty,
+              "actual replies remove actions")
+        let nextTurn=WaitRequest(kind:.input,id:"next/third",since:now,nonblocking:true)
+        check(restarted.display([makeSession(tid,[nextTurn])]).pendingCount==1,"same call on another turn")
+        let blocking=WaitRequest(kind:.input,id:request.id,since:now)
+        let approval=WaitRequest(kind:.approval,id:request.id,since:now)
+        var mandatory=restarted.display([makeSession(tid,[blocking,approval])])
+        check(mandatory.display == .waiting && mandatory.sessions[0].pending.count==2 &&
+              mandatory.sessions[0].questionChoices.isEmpty,"blocking signals can never be muted, even on ID collision")
+        check(!restarted.perform(choice,on:&mandatory) &&
+              !restarted.perform(QuestionChoice(session:tid,request:approval,ignored:false),on:&mandatory),
+              "no path to dismiss an approval")
+        var many=QuestionReminders()
+        var group=many.display([makeSession(tid,[request,nextTurn,approval])])
+        check(group.sessions[0].questionChoices.count==2 && many.perform(choice,on:&group) &&
+              group.sessions[0].pending==[nextTurn,approval] && group.display == .waiting,
+              "choose just one of two async requests alongside a blocking approval")
+    }
     static func clocks() {
         let one=WaitRequest(kind:.input,id:"a",since:now)
         let two=WaitRequest(kind:.approval,id:"b",since:now.addingTimeInterval(60))
@@ -233,7 +319,17 @@ import SQLite3
         }
         let snapshot=try evaluate()
         check(snapshot.counter=="1" && snapshot.pendingCount==1 && snapshot.display == .waiting,"one row per waiting thread")
-        check(snapshot.running.first?.pending.count==2 && snapshot.running.first?.waitingLabel=="等待输入和审批","dedup sources, open item survives >32 later rows")
+        check(snapshot.running.first?.pending.count==3 && snapshot.running.first?.waitingLabel=="等待输入和审批",
+              "async, blocking input and approval all survive >32 later rows")
+        var reminders=QuestionReminders()
+        var isolated=snapshot
+        let chosen=isolated.sessions[0].questionChoices[0]
+        check(reminders.perform(chosen,on:&isolated) && isolated.display == .waiting &&
+              isolated.sessions[0].pending.map(\.kind).contains(.input) && isolated.sessions[0].pending.count==2,
+              "ignoring an async prompt preserves both indexed blocking items")
+        try append(event("request_user_input",["call_id":"live-blocking"]))
+        check(try evaluate().sessions[0].pending.count==3,"a blocking event still deduplicates its indexed status")
+        try append(event("request_user_input_response",["call_id":"live-blocking"]))
         check(try evaluate(true).running.first?.pending == snapshot.running.first?.pending,"expanded and compact agree")
         run(history,"UPDATE thread_items SET completed_at_ms=10 WHERE rollout_ordinal=1")
         try append(reply("live",[0]))
@@ -290,6 +386,81 @@ import SQLite3
         check(try evaluate().display == .waiting,"segmented approval comes from the right turn")
         run(state,"UPDATE threads SET recency_at_ms=\(recent+2000)")
         check(try evaluate(true).sessions.first?.status == .interrupted,"reject another time")
+        // A follow-up changes recency by minutes while the turn keeps its
+        // original start. The desktop lists one resumed and one normal chat.
+        let catalogURL=home.appendingPathComponent("sqlite/codex.db")
+        try fm.createDirectory(at:catalogURL.deletingLastPathComponent(),withIntermediateDirectories:true)
+        var catalog:OpaquePointer?
+        precondition(sqlite3_open(catalogURL.path,&catalog)==SQLITE_OK)
+        defer {sqlite3_close(catalog)}
+        let normal=UUID().uuidString.lowercased()
+        let later=now.addingTimeInterval(240)
+        func liveRows(_ expanded:Bool=false,_ launch:Date?=nil)throws->Activity {
+            .ready(try store.read(now:later,desktopLaunch:launch,expanded:expanded))
+        }
+        run(state,"""
+            UPDATE threads SET updated_at=\(unix+238),recency_at_ms=\(recent+179000);
+            INSERT INTO threads VALUES ('\(normal)','Demo','/tmp/test',\(unix+232),'Codex Desktop','vscode',
+              0,NULL,NULL,NULL,\(recent+232000));
+            """)
+        run(history,"INSERT INTO thread_turns VALUES ('\(normal)','\(normal)',1,\(unix+231),'inProgress',NULL,NULL)")
+        run(catalog,"""
+            CREATE TABLE local_thread_catalog_hosts(host_id TEXT PRIMARY KEY,host_kind TEXT);
+            INSERT INTO local_thread_catalog_hosts VALUES ('me','local'),('other','ssh');
+            CREATE TABLE local_thread_catalog(host_id TEXT,thread_id TEXT,source_kind TEXT,
+                thread_source TEXT,missing_candidate INTEGER,display_title TEXT,cwd TEXT,
+                source_updated_at REAL,source_recency_at REAL);
+            INSERT INTO local_thread_catalog VALUES
+              ('me','\(tid)','vscode','user',0,'Demo','/tmp/test',\(unix),\(unix)),
+              ('me','\(normal)','vscode','user',0,'Demo','/tmp/test',\(unix),\(unix));
+            CREATE TABLE active_chat_turns(thread_id TEXT,observed_at_ms INTEGER);
+            INSERT INTO active_chat_turns VALUES ('\(tid)',\((unix+231)*1000)),('\(normal)',\((unix+231)*1000));
+            """)
+        let both=try liveRows(true)
+        check(both.liveIDs==Set([normal,tid]) && both.counter=="2" && both.sessions.count==2,"two running chats, no duplicate local markers")
+        check(try liveRows().liveIDs==both.liveIDs,"folded and expanded agree after a follow-up")
+        check(both.running.first(where:{$0.id==tid})?.started==now && both.pendingCount==1 && both.display == .mixed,
+              "retain the true start and current approval on the resumed row")
+        check(both.sessions.last?.link?.absoluteString=="codex://threads/"+tid,"link still uses the original thread")
+        run(catalog,"INSERT INTO active_chat_turns VALUES ('\(tid)',\((unix+232)*1000))")
+        check(try liveRows().counter=="2","repeated activity for one ID only counts once")
+        run(catalog,"DELETE FROM active_chat_turns WHERE thread_id='\(tid)'")
+        check(try liveRows().liveIDs==Set([normal]),"never borrow another active chat or retain stale bindings")
+        run(catalog,"INSERT INTO active_chat_turns VALUES ('\(tid)',\((unix-120)*1000))")
+        check(try liveRows().counter=="1","a marker from a previous turn is not evidence")
+        run(catalog,"UPDATE active_chat_turns SET observed_at_ms=\((unix+250)*1000) WHERE thread_id='\(tid)'")
+        check(try liveRows().counter=="1","future marker rejected")
+        run(catalog,"UPDATE active_chat_turns SET observed_at_ms=\((unix+179)*1000) WHERE thread_id='\(tid)'")
+        check(try liveRows(false,now.addingTimeInterval(210)).counter=="1","previous desktop launch cannot corroborate a segment")
+        run(catalog,"INSERT INTO local_thread_catalog VALUES ('other','\(tid)','vscode','user',0,'Demo','/tmp/test',\(unix),\(unix))")
+        check(try liveRows().liveIDs==Set([normal]),"a host collision makes activity ambiguous")
+        run(catalog,"DELETE FROM local_thread_catalog WHERE host_id='other'")
+        run(catalog,"UPDATE local_thread_catalog SET missing_candidate=1 WHERE thread_id='\(tid)'")
+        check(try liveRows().counter=="1","do not use a removed catalog row")
+        run(catalog,"UPDATE local_thread_catalog SET missing_candidate=0")
+        run(history,"UPDATE thread_turns SET started_at=\(unix+2) WHERE thread_id='\(tid)'")
+        check(try liveRows().counter=="1","compare original start to segment start, not to later recency")
+        run(history,"UPDATE thread_turns SET started_at=\(unix-400) WHERE thread_id='\(tid)'")
+        run(state,"UPDATE threads SET recency_at_ms=\(recent+221000) WHERE id='\(tid)'")
+        check(try liveRows().counter=="2","another follow-up can arrive after the desktop first observed the turn")
+        run(history,"UPDATE thread_turns SET status='completed',completed_at=\(unix+239) WHERE thread_id='\(segment)'")
+        check(try liveRows().liveIDs==Set([normal]),"terminal state beats a lingering desktop activity entry")
+        run(catalog,"DELETE FROM active_chat_turns")
+        let finished=try liveRows(true)
+        check(finished.sessions.last?.status == .completed && finished.sessions.last?.id==tid,
+              "completion after a follow-up remains on the correct segment after activity clears")
+        run(history,"UPDATE thread_turns SET status='failed' WHERE thread_id='\(segment)'")
+        check(try liveRows(true).sessions.last?.status == .failed,"show actual failure after a follow-up")
+        run(history,"UPDATE thread_turns SET status='interrupted' WHERE thread_id='\(segment)'")
+        check(try liveRows(true).sessions.last?.updated==now.addingTimeInterval(239),"actual interruption retains its new timestamp")
+        run(history,"UPDATE thread_turns SET status='completed',completed_at=\(unix+180) WHERE thread_id='\(segment)'")
+        check(try liveRows(true).sessions.last?.status == .interrupted,"a segment ending before recency cannot claim the conversation")
+        run(history,"DELETE FROM thread_turns WHERE thread_id='\(normal)'")
+        run(state,"DELETE FROM threads WHERE id='\(normal)'")
+        run(history,"UPDATE thread_turns SET status='inProgress',completed_at=NULL WHERE thread_id='\(segment)'")
+        run(catalog,"INSERT INTO active_chat_turns VALUES ('\(tid)',\((unix+235)*1000))")
+        check(try liveRows().counter=="1","resumed chat alone counts after the other one disappears")
+        run(catalog,"DELETE FROM active_chat_turns")
         run(state,"UPDATE threads SET recency_at_ms=\(recent),rollout_path='rollout-test-\(turn)_\(segment).jsonl'")
         check(try evaluate(true).sessions.first?.status == .interrupted,"ignore unrelated owner")
         run(state,"UPDATE threads SET rollout_path='\(location)'")
@@ -301,6 +472,7 @@ import SQLite3
     }
     static func main() throws {
         protocolChecks()
+        ignoreChecks()
         clocks()
         try streams()
         print("PASS \(checks) waiting checks · partial replies · pending approvals · turn isolation · one 5 min nudge")

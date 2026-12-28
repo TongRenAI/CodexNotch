@@ -63,10 +63,11 @@ final class UNUserNotificationCenter {
             return QuotaSnapshot(scope:account,checked:now,weekly:nil,cards:entries,shared:false)
         }
         let data = snapshot(11)
-        let millis = UInt64(now.timeIntervalSince1970*1000)
+        let posted = now.addingTimeInterval(-120)
+        let millis = UInt64(posted.timeIntervalSince1970*1000)
         let postID = String((millis - 1288834974657)<<22)
         let post = ResetPost(id:postID,link:"https://x.com/thsottiaux/status/"+postID,
-                             date:now,text:"Global reset tomorrow.")!
+                             date:posted,text:"Global reset in 30 minutes.")!
         service.checkPermission { preconditionFailure("Should not ask for permission") }
         service.update(data,now:now)
         service.notify(post)
@@ -121,6 +122,38 @@ final class UNUserNotificationCenter {
         flush()
         expect(fake.immediate.count==2,"two sources and repeated post coalesce")
         expect(visibleNews==1,"only one visual hint for the same public post")
+        func newPost(_ offset:Int,_ body:String)->ResetPost {
+            let id=String((millis+UInt64(offset*1000)-1288834974657)<<22)
+            return ResetPost(id:id,link:"https://x.com/thsottiaux/status/"+id,
+                             date:posted.addingTimeInterval(Double(offset)),text:body)!
+        }
+        let oldHint=newPost(1,"At 4pm PT, the button was pressed. Give it 10 minutes to propagate.")
+        for report in [oldHint,newPost(2,"Reset completed."),newPost(3,"Banked reset is online."),newPost(4,"Reset in 1 minute.")] {
+            restarted.notify(report)
+        }
+        flush()
+        expect(fake.immediate.count==2 && visibleNews==1,"no banner or flash for a past action, completion, credit or expired plan")
+        let hint=newPost(5,"At 4pm PT tomorrow, the button will be pressed. Give it 10 minutes to propagate.")
+        restarted.notify(hint)
+        restarted.notify(hint)
+        flush()
+        let again=NotchNotifications()
+        again.onFreshPost = { visibleNews += 1 }
+        again.notify(hint)
+        flush()
+        expect(fake.immediate.count==3 && visibleNews==2,"one hint across retries, restart and multiple sources")
+        let alert=fake.immediate[2].content
+        expect(alert.title.contains(tr("可能重置","Possible reset")) &&
+               alert.body.contains(tr("尚未确认","unconfirmed")),"banner labels uncertainty")
+        expect(!alert.body.contains("4pm") && !alert.body.contains(hint.quote),"no guessed deadline or raw post in banner")
+        let later=newPost(6,"Reset completed.")
+        again.notify(later)
+        flush()
+        expect(fake.immediate.count==3 && visibleNews==2,"no second alert on completion")
+        again.notify(newPost(7,"Reset lands in 2 hours."))
+        again.notify(oldHint)
+        flush()
+        expect(fake.immediate.count==4 && visibleNews==3,"distinct future forecast still alerts after silent history")
         restarted.toggle(.cards) { expect(!$0,"disabled") }
         flush()
         expect(fake.pending.isEmpty && restarted.enabled(.news),"turn off card alone")

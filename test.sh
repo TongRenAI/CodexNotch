@@ -11,7 +11,7 @@ trap '/bin/rm -rf -- "$work"' EXIT
     Sources/{Language,Models,SessionStore,Waiting,SidebarReadState,IndicatorMotion,QuotaSnapshot}.swift Tests/WaitingTests.swift -lsqlite3 -o "$work/waiting"
 "$work/waiting"
 /usr/bin/xcrun swiftc -D NOTCH_FIXTURES -module-cache-path "${SWIFT_MODULECACHE_PATH:-$work/cache}" \
-    Sources/{Language,Models,SessionStore,Waiting,SidebarReadState,Completion,FireworkScene}.swift Tests/CompletionTests.swift -lsqlite3 -o "$work/completions"
+    Sources/{Language,Models,SessionStore,Waiting,SidebarReadState,Completion,SSHActivity,FireworkScene}.swift Tests/CompletionTests.swift -lsqlite3 -o "$work/completions"
 "$work/completions"
 mkdir -p "$work/handoff"
 python3 -B Tests/HandoffTests.py "$work/handoff"

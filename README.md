@@ -6,25 +6,31 @@ See how much of your weekly Codex limit is left and which threads need you, with
 
 <p align="center"><img src="Docs/running.gif" width="352" alt="A fixed weekly percentage on the left and a spinning blue task counter on the right"></p>
 
-![The usage panel and the Recent list, rendered in English with fictional threads](Docs/panels-en.png)
+**English** · Weekly usage and upcoming resets on the left, recent threads on the right.
 
-*Two views of the same notch. All screenshots use sample data.*
+![English panels showing a possible reset, a pending question and an unread reply](Docs/panels-en.png)
+
+**简体中文** · 左侧查看额度和重置预告，右侧查看任务进度、待处理提问和未读回复。[中文使用说明](README.zh-CN.md)
+
+![中文版效果图，左侧显示尚未确认的未来重置，右侧可忽略本次提问](Docs/panels-zh.png)
+
+*Both previews use fictional threads, dates and usage. 两张效果图均使用模拟数据。*
 
 ## Get started
 
 Codex Notch follows your Mac’s preferred language. It uses Simplified Chinese for Chinese settings and English for all other languages. Reopen the app after changing the language.
 
 1. Start the Codex desktop app and sign in. Codex Notch looks for the local desktop process (`com.openai.codex`) and a compatible Codex CLI. It quits if the desktop app isn’t running.
-2. On **Apple silicon with macOS 13 or later**, download `CodexNotch-1.13.3-macOS-arm64.zip` from [Releases](https://github.com/TongRenAI/CodexNotch/releases), unzip it and move `CodexNotch.app` to your Applications folder.
+2. On **Apple silicon with macOS 13 or later**, download `CodexNotch-1.13.9-macOS-arm64.zip` from [Releases](https://github.com/TongRenAI/CodexNotch/releases), unzip it and move `CodexNotch.app` to your Applications folder.
 3. Open Codex Notch. Click the **left number** for usage, alerts and effects. Click the **right number** for recent threads. On a display without a camera cutout, look just below the menu bar.
 
 The download uses an ad hoc signature and has not been notarized by Apple. macOS may block it on first launch. Verify the download and follow [Apple’s guidance](https://support.apple.com/en-us/102445) if you trust the source. You can also build locally.
 
 ```sh
-shasum -a 256 ~/Downloads/CodexNotch-1.13.3-macOS-arm64.zip
+shasum -a 256 ~/Downloads/CodexNotch-1.13.9-macOS-arm64.zip
 ```
 
-The SHA-256 for the 1.13.3 app archive is `f46a93aa115ac517bbd7100b2ffec2b9690be7620d7d796771487e86c83c4afa`.
+The SHA-256 for the 1.13.9 app archive is `fec2a3b49668e62b62f6e5eec4a2940550378dacc64545e4dec5534c03322d12`.
 
 ## Read the indicators
 
@@ -65,7 +71,8 @@ Solid blue and gold lights pulse every 3 seconds. A new unread reply sends out t
 
 ### Recent threads and motion controls
 
-- **Recent** initially shows up to ten rows. Scroll for older threads. **Pending** and **Unread** locate the next match. Click a title to open that thread. When a thread resumes in a new history file, the app checks the thread ID and turn start time before displaying the newer result. A blue globe marks SSH threads, whose activity depends on the local desktop index.
+- **Recent** initially shows up to ten rows. Scroll for older threads. **Pending** and **Unread** locate the next match. Click a title to open that thread. The counter checks resumed threads against desktop activity, including follow-up messages sent during a turn. A blue globe marks SSH threads. Their status comes from the Mac’s local index and desktop activity records. Codex Notch never opens an SSH connection.
+- **Ignore question** hides one reminder while the task continues. Right-click the thread and choose **Restore reminder** to undo. This only changes the notch. It leaves the question unanswered and keeps blocking requests, approvals and future questions visible.
 - In the list, a blue spinner means work is running. An orange speech bubble or hand means input or approval is pending. Gold dots mark unread rows. Gray checks and squares mean completed and interrupted. **A coral exclamation mark means the thread failed.**
 - The amber **Last command failed** message applies to a single step. It clears about 5 seconds after that step ended, or sooner if another action arrives. The timer beside it shows total elapsed time for the turn.
 - Click the **sparkles** button at the top of the left panel to pause indicator motion. With motion off or macOS Reduce Motion on, running threads show a static blue number, blocked threads keep the orange number and ring, and mixed activity keeps an orange number and a still segmented blue ring. Persistent lights remain visible. The button leaves notification and playback settings unchanged. Right-click either number to hide the notch for ten seconds.
@@ -112,14 +119,17 @@ Swipe, use the wheel, drag the cards or scrub the bar. The strip stops wherever 
   </tr>
 </table>
 
-Autoplay is on by default. Completions close together share one playback within a 20-second window. The transparent overlay passes clicks through and respects Reduce Motion.
+Autoplay is on by default. Each completed turn can trigger one effect. Completions close together share one playback within a 20-second window. The transparent overlay passes clicks through and respects Reduce Motion.
+
+For SSH threads, the app checks completion events on the Mac. If the desktop app omits an event, Codex Notch looks for matching progress, follow-up and thread records. Short replies can still finish without enough evidence to play an effect, especially when desktop completion notifications are off.
 
 ## Alerts and privacy
 
 Both notification switches start **off**. Grant notification permission only if you want alerts.
 
 - **Reset credit reminders** use the available credits and expiry dates reported by the client. While running, Codex Notch checks at 10:10 and 14:10 local time and schedules reminders 7 and 3 days before expiry. It never redeems credits.
-- **Reset news** checks [Codex Reset](https://codex-reset.com/) about every ten minutes and [Codex Radar](https://codexradar.com/) about every thirty minutes for identifiable [Tibo posts](https://x.com/thsottiaux). Public news can be late or incomplete. Confirm your own allowance in [usage settings](https://chatgpt.com/settings/usage).
+- **Upcoming resets** checks [Codex Reset](https://codex-reset.com/) about every ten minutes and [Codex Radar](https://codexradar.com/) about every thirty minutes for [Tibo posts](https://x.com/thsottiaux). The blue light clears at the forecast time. A future hint is labeled **Possible reset**. A report that a button was already pressed, a propagation delay or a completed reset stays silent.
+- **Timing** uses the Pacific date of the original post for “today” and “tomorrow.” Specific times appear in your Mac’s time zone. A date-only “tomorrow” forecast shows the Pacific date and clears when that day begins. Public feeds can lag. Check your own allowance in [usage settings](https://chatgpt.com/settings/usage).
 - **Local data** includes read-only Codex indexes under `~/.codex`, recent titles, active-turn event records, sidebar read markers and desktop completion logs. Usage comes from `account/rateLimits/read` through the signed-in local CLI. No extra API key is needed. The optional public-feed requests carry no account, usage or thread data. There is no analytics service.
 - This tool depends on internal desktop formats. If they change, indicators may be incomplete or unavailable. A dash indicates unknown data. If you share a screenshot, remove real thread names and project details first.
 

@@ -18,6 +18,7 @@ final class Wing: TouchTarget {
     private var readout = Readout()
     var attention:QuotaCue?
     var newsLight:MessageLight.Kind?
+    var possibleReset = false
     let messageLight=MessageLight()
     private var lightsEnabled=false
     private var lightsManaged=false
@@ -335,7 +336,11 @@ final class Wing: TouchTarget {
         if kind == .quota {
             if let cue=cardCue {details.append(cue.caption)}
             if let light=messageKind {
-                details.append(light == .seenPost ? tr("公开重置消息已读，仍有效","Reset news read and still current"):tr("有未读的公开重置消息","Unread reset news"))
+                if possibleReset {
+                    details.append(light == .seenPost ? tr("可能重置，线索已读","Possible reset, hint read"):tr("可能重置，有未读线索","Possible reset, unread hint"))
+                } else {
+                    details.append(light == .seenPost ? tr("公开重置消息已读，仍有效","Reset news read and still current"):tr("有未读的公开重置消息","Unread reset news"))
+                }
             } else if shownCue == .news {details.append(QuotaCue.news.caption)}
             if !details.isEmpty {caption += Language.separator+details.joined(separator:Language.separator)}
         }

@@ -437,6 +437,76 @@ struct Gallery {
         print("PASS input and approval, 3 waiting, click to locate/wrap, row target, 99+ header, read markers intact")
     }
 
+    static func checkQuestion(_ v:IslandView,in window:NSWindow,state:Readout) {
+        let feed=v.recent
+        let row=feed.rows[0]!,button=row.ignoreButton
+        var chosen=[QuestionChoice](),options=[QuestionChoice](),opened=[String]()
+        feed.ignoreQuestion={chosen.append($0)}
+        feed.questionMenu={_,items in options=items}
+        v.openThread={opened.append($0.key)}
+        precondition(!button.isHidden && row.showingProgress && row.detail.contains("02:19"))
+        precondition(button.accessibilityLabel()=="忽略本次提问" && button.toolTip?.contains("不会回答")==true)
+        precondition(button.frame.minX>21+Ink.width(row.detail,Ink.type(11,.regular,digits:true)) &&
+                     button.frame.maxX<row.bounds.width-32 && button.frame.maxY<=row.bounds.height)
+        precondition(feed.rows[1]!.ignoreButton.isHidden && feed.waiting.count==1)
+        let point=button.convert(NSPoint(x:button.bounds.midX,y:button.bounds.midY),to:nil)
+        func mouse(_ type:NSEvent.EventType,_ count:Int=1)->NSEvent {
+            NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,
+                               windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:count,pressure:1)!
+        }
+        button.rightMouseDown(with:mouse(.rightMouseDown))
+        precondition(options==row.entry.questionChoices && chosen.isEmpty && opened.isEmpty)
+        options=[]
+        feed.pointerMoved(to:point)
+        precondition(button.hot && row.hot && feed.rows.values.filter(\.hot).count==1)
+        button.mouseDown(with:mouse(.leftMouseDown))
+        NotificationCenter.default.post(name:NSScrollView.willStartLiveScrollNotification,object:feed.list)
+        button.mouseUp(with:mouse(.leftMouseUp))
+        click(button,in:window)
+        NotificationCenter.default.post(name:NSScrollView.didEndLiveScrollNotification,object:feed.list)
+        precondition(!button.hot && !row.hot && !button.pressed && chosen.isEmpty && opened.isEmpty)
+        var rows=state.activity.sessions
+        let additional=WaitRequest(kind:.input,id:"turn/other",since:now,nonblocking:true)
+        button.mouseDown(with:mouse(.leftMouseDown))
+        rows[0].pending=[additional]
+        v.render(fixture(rows),at:p,expanded:true)
+        button.mouseUp(with:mouse(.leftMouseUp))
+        precondition(chosen.isEmpty,"a replacement during a click invalidates the old target")
+        rows[0].pending+=state.activity.sessions[0].pending
+        v.render(fixture(rows),at:p,expanded:true)
+        click(button,in:window)
+        precondition(options.count==2 && options[0].request==additional && chosen.isEmpty && opened.isEmpty)
+        options=[]
+        v.render(state,at:p,expanded:true)
+        click(button,in:window)
+        precondition(chosen==row.entry.questionChoices && chosen.count==1 && opened.isEmpty)
+        var reminders=QuestionReminders()
+        var muted=state
+        precondition(reminders.perform(chosen[0],on:&muted.activity))
+        v.render(muted,at:p,expanded:true)
+        precondition(feed.waiting.isHidden && button.isHidden && row.showingProgress &&
+                     !row.detail.contains("待回执") && row.toolTip?.contains("右键可恢复")==true)
+        row.mouseDown(with:mouse(.leftMouseDown,2))
+        row.mouseUp(with:mouse(.leftMouseUp,2))
+        precondition(opened.isEmpty,"a double click cannot fall through to the row")
+        row.rightMouseDown(with:mouse(.rightMouseDown))
+        precondition(options.count==1 && options[0].ignored && opened.isEmpty)
+        precondition(reminders.perform(options[0],on:&muted.activity))
+        v.render(muted,at:p,expanded:true)
+        precondition(!button.isHidden && feed.waiting.count==1 && row.showingProgress)
+        click(row,in:window)
+        precondition(opened==[row.entry.key] && chosen.count==1)
+        for kind in [WaitRequest.Kind.input,.approval] {
+            rows[0].pending=[WaitRequest(kind:kind,id:"blocking",since:now)]
+            v.render(fixture(rows),at:p,expanded:true)
+            precondition(button.isHidden && row.secondary==nil && !row.showingProgress)
+        }
+        v.render(fixture([]),at:p,expanded:true)
+        button.invoke?()
+        precondition(chosen.count==1 && opened.count==1)
+        print("PASS ignore/undo one async question, menu selection, scroll and rebind cancellation, blocking safeguards")
+    }
+
     static func reminderPages(_ base:URL) throws {
         var state = fixture([sample(0,.running),sample(1,.completed)],68)
         state.now = Date(timeIntervalSince1970:1798005600)
@@ -635,11 +705,69 @@ struct Gallery {
         print("PASS independent left/right, switch, collapse, 7 targets, 11 scenes in one row, swipes, dragging, hide/restore, shuffle, toggles and unavailable cards")
     }
 
+    /// Public timestamp and synthetic quota. No live feed or real notifications.
+    static func hintPanel(_ base:URL) throws {
+        let posted=ISO8601DateFormatter().date(from:"2026-12-28T00:04:56Z")!
+        let now=posted.addingTimeInterval(7200)
+        let past=ResetPost(id:"2137338978378641753",link:"https://x.com/thsottiaux/status/2137338978378641753",
+                           date:posted,text:"At 4pm PST today, something was pressed. It takes 10-15 minutes for the world to notice.")!
+        let number=(UInt64(posted.timeIntervalSince1970*1000)-1288834974657)<<22
+        let post=ResetPost(id:String(number),link:"https://x.com/thsottiaux/status/\(number)",
+                           date:posted,text:"At 4pm PST tomorrow, something will be pressed. It takes 10-15 minutes for the world to notice.")!
+        var state=fixture([],68)
+        state.now=now
+        state.weekly=Weekly(remaining:68,resets:now.addingTimeInterval(3*86400),checked:now)
+        let size=p.frame(page:.reminders,rows:0).size
+        let rect=NSRect(x:0,y:0,width:521,height:size.height+32)
+        let window=NSWindow(contentRect:rect,styleMask:.borderless,backing:.buffered,defer:false)
+        window.isReleasedWhenClosed=false
+        defer { window.close() }
+        let ground=Wallpaper(frame:rect)
+        window.contentView=ground
+        let view=IslandView(frame:NSRect(x:(rect.width-size.width)/2,y:0,width:size.width,height:size.height))
+        ground.addSubview(view)
+        view.preferences.snapshot=QuotaSnapshot(scope:"fixture",checked:now,weekly:state.weekly,cards:[],shared:false)
+        view.preferences.effect = .random
+        view.preferences.newsAlerts = true
+        view.preferences.cardAlerts = true
+        view.preferences.newsChecked=now
+        view.preferences.latest=past
+        view.preferences.newsSource=ResetSource.feed.name
+        view.render(state,at:p,page:.reminders)
+        ground.layoutSubtreeIfNeeded()
+        let row=view.reminders.news
+        precondition(view.left.messageKind == nil && !view.left.possibleReset && view.left.attention == nil)
+        precondition(row.accessibilityLabel()!.contains(tr("暂无后续重置预告","No upcoming reset")) && !row.toolTip!.contains(past.quote))
+        try snapshot(view,state,ground).write(to:base.appendingPathComponent("reset-expired.png"))
+        view.preferences.latest=post
+        view.render(state,at:p,page:.reminders)
+        precondition(view.left.messageKind == .newPost && view.left.possibleReset && view.left.attention == .news)
+        precondition(view.left.toolTip!.contains(tr("可能重置","Possible reset")))
+        precondition(row.accessibilityLabel()!.contains(tr("未确认","Unconfirmed")) && row.toolTip!.contains(post.quote))
+        precondition(row.accessibilityLabel()!.contains(ReminderPresentation.stamp.string(from:post.target!)))
+        try snapshot(view,state,ground).write(to:base.appendingPathComponent("reset-hint.png"))
+        view.preferences.receipts.markRead(post,now:now)
+        view.render(state,at:p,page:.reminders)
+        precondition(view.left.messageKind == .seenPost && view.left.toolTip!.contains(tr("已读","hint read")))
+        var boundary=state
+        boundary.now=post.target!
+        view.render(boundary,at:p,page:.folded)
+        precondition(view.left.messageKind == nil && !view.left.possibleReset && view.left.attention == nil)
+        view.render(boundary,at:p,page:.reminders)
+        precondition(row.accessibilityLabel()!.contains(tr("暂无后续重置预告","No upcoming reset")) && !row.toolTip!.contains(post.quote))
+        view.preferences.newsAlerts=false
+        view.render(state,at:p,page:.reminders)
+        precondition(view.left.messageKind == nil && !view.left.possibleReset && !row.toolTip!.contains(post.quote))
+        print("PASS no past hint, future hint timing, tooltip, read state, exact expiration and opt-out")
+    }
+
     static func main() throws {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         let base = URL(fileURLWithPath:CommandLine.arguments[1])
         try FileManager.default.createDirectory(at:base,withIntermediateDirectories:true)
+        try hintPanel(base)
+        if CommandLine.arguments.contains("--hint-only") { return }
         try QuotaKey.save(base)
         try reminderPages(base)
         let mixed:[Session.Status] = [.running,.interrupted,.completed,.completed,.completed,.failed]
@@ -676,6 +804,11 @@ struct Gallery {
         pending[1].readMarker = .unread
         var waiting=pending
         waiting[2].status = .completed
+        var questions=[sample(0,.running),sample(1,.running),sample(2,.completed)]
+        questions[0].pending=[WaitRequest(kind:.input,id:"turn/question",since:now.addingTimeInterval(-139),nonblocking:true)]
+        var ignored=fixture(questions,24)
+        var example=QuestionReminders()
+        precondition(example.perform(questions[0].questionChoices[0],on:&ignored.activity))
         var varied = current
         varied[2].status = .running
         varied[3].status = .failed
@@ -687,6 +820,7 @@ struct Gallery {
         var loading = fixture([])
         loading.waitingForList = true
         let cases:[(String,Readout,Bool)] = [
+            ("ignore-question",fixture(questions,24),true),("ignored-question",ignored,true),
             ("lights-both",fixture(activeUnread),false),("lights-idle",fixture(unread),false),
             ("lights-pending",fixture(waiting),false),("lights-mixed",fixture(pending),false),
             ("waiting-mixed",fixture(pending),true),("waiting-all",fixture(waiting),true),
@@ -737,6 +871,7 @@ struct Gallery {
                 }
             }
             if name=="waiting-mixed" { checkWaiting(island,in:window,state:state) }
+            if name=="ignore-question" { checkQuestion(island,in:window,state:state) }
             if name=="ssh" { checkPointer(island,in:window,state:state) }
             if name=="unread" { checkUnread(island,in:window,state:state) }
             if name=="eleven-with-recent" { checkInteractions(island,in:window,state:state) }

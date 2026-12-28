@@ -48,13 +48,61 @@ private final class RunningMark: FlippedView {
     }
 }
 
+/// A separate hit target keeps a local dismissal from opening the conversation.
+final class IgnoreQuestionButton: TouchTarget {
+    override var tracksOwnHover:Bool {false}
+    var canPress:(()->Bool)?
+    private var targets=[QuestionChoice]()
+    private let captionFont=Ink.type(11,.medium)
+    private var caption:String {tr("忽略本次提问","Ignore question")}
+    func update(_ choices:[QuestionChoice],right:CGFloat) {
+        if targets != choices {
+            cancelPress()
+            setHovered(false)
+            targets=choices
+            let help=tr("仅取消这次提问在刘海中的提醒，不会回答问题或停止任务。右键会话可恢复。",
+                        "Hide this reminder in the notch only. No reply is sent and the task keeps running. Right-click the thread to restore it.")
+            identify(choices.count>1 ? tr("选择要忽略的提问","Choose a question to ignore"):caption,tip:help)
+            setAccessibilityHelp(help)
+            needsDisplay=true
+        }
+        isHidden=choices.isEmpty
+        guard !isHidden else {return}
+        let width=Ink.width(caption,captionFont)+(choices.count>1 ? 31:17)
+        frame=NSRect(x:right-width,y:18,width:width,height:22)
+    }
+    override func mouseDown(with event:NSEvent) {
+        guard !isHidden,canPress?() != false,event.clickCount==1 else {cancelPress();return}
+        super.mouseDown(with:event)
+    }
+    override func draw(_ rect:NSRect) {
+        let tint=hot || pressed ? Ink.waiting:Ink.soft
+        Ink.box(bounds.insetBy(dx:1,dy:1.5),6,tint.withAlphaComponent(pressed ? 0.25:(hot ? 0.17:0.11)))
+        var title=bounds
+        if targets.count>1 {
+            title.size.width-=13
+            Ink.symbol("chevron.down",center:NSPoint(x:bounds.maxX-11,y:bounds.midY),size:8,color:tint)
+        }
+        Ink.text(caption,title,captionFont,tint,.center)
+    }
+}
+
 final class RecentRow: TouchTarget {
     // A moving row can enter the stationary cursor while the previous row still
     // thinks it is under the pointer. The viewport alone owns the hover state.
     override var tracksOwnHover: Bool { false }
-    var canPress: (() -> Bool)?
+    var canPress: (() -> Bool)? {didSet {ignoreButton.canPress=canPress}}
+    let ignoreButton=IgnoreQuestionButton(frame:.zero)
+    override func cancelPress() {
+        super.cancelPress()
+        ignoreButton.cancelPress()
+    }
+    override func setHovered(_ value:Bool) {
+        super.setHovered(value)
+        if !value {ignoreButton.setHovered(false)}
+    }
     override func mouseDown(with event:NSEvent) {
-        guard canPress?() != false else { cancelPress(); return }
+        guard canPress?() != false,event.clickCount==1 else { cancelPress(); return }
         super.mouseDown(with:event)
     }
     private(set) var entry: Session
@@ -69,6 +117,8 @@ final class RecentRow: TouchTarget {
         progress.wantsLayer = true
         progress.setAccessibilityElement(false)
         addSubview(progress)
+        ignoreButton.isHidden=true
+        addSubview(ignoreButton)
     }
     required init?(coder:NSCoder) { fatalError("Programmatic view") }
     func refresh(_ item:Session, now:Date) {
@@ -84,13 +134,18 @@ final class RecentRow: TouchTarget {
         progress.frame.origin = NSPoint(x:bounds.width-24-9,y:bounds.midY-9)
         progress.isHidden = !item.executing
         progress.updateMotion()
+        let end=bounds.width-42-(item.hostID == nil ? 0:22)-(item.isUnread ? 0:17)
+        ignoreButton.update(item.questionChoices.filter{!$0.ignored},right:end)
         guard changed || toolTip == nil else { return }
         let source = item.hostLabel.map { "SSH · " + $0 + " · " } ?? ""
         let location = source + item.project + "  ·  " + item.shortID
         let statusLabel=item.waitingLabel ?? item.status.label
         let status = item.status == .indexedSSH ? tr("本机索引更新于 ","Local index updated at ") + text
             : statusLabel + (item.isRunning ? "" : "  ·  " + text)
-        let tip = "\(item.title)\n\(location)\n\(status)  ·  \(item.readMarker.label)"
+        var tip = "\(item.title)\n\(location)\n\(status)  ·  \(item.readMarker.label)"
+        if !item.ignoredQuestions.isEmpty {
+            tip+=tr("\n右键可恢复已忽略的提问提醒","\nRight-click to restore ignored question reminders")
+        }
         let label = tr("打开会话，\(item.title)，\(item.readMarker.label)，\(statusLabel)，\(text)，\(location)","Open \(item.title), \(item.readMarker.label), \(statusLabel), \(text), \(location)")
         // Do not recreate the hover target on every elapsed-time tick.
         if toolTip != tip { identify(label,tip:tip) }
@@ -123,7 +178,8 @@ final class RecentRow: TouchTarget {
                 let approval=entry.pending.contains{$0.kind == .approval}
                 Ink.symbol(approval ? "hand.raised.fill":"ellipsis.bubble",center:icon,size:14,color:Ink.waiting)
             }
-            Ink.text(detail,NSRect(x:15,y:20,width:width,height:17),
+            let space=ignoreButton.isHidden ? width:max(0,ignoreButton.frame.minX-21)
+            Ink.text(detail,NSRect(x:15,y:20,width:space,height:17),
                      Ink.type(11,.regular,digits:true),entry.needsUser ? Ink.waiting:(entry.action.warning ? Ink.amber:Ink.soft))
         case .completed: Ink.symbol("checkmark.circle",center:icon,size:13,color:Ink.dim)
         case .interrupted: Ink.symbol("stop.circle",center:icon,size:13,color:Ink.dim)
@@ -231,6 +287,8 @@ final class RecentView: FlippedView {
     private var scrolling: Bool { liveScroll || wheelActive }
     private var placeholder: String?
     var openThread: ((Session) -> Void)?
+    var ignoreQuestion: ((QuestionChoice) -> Void)?
+    var questionMenu: ((RecentRow,[QuestionChoice]) -> Void)?
     private let line = Placement.rowHeight
 
     override init(frame:NSRect) {
@@ -336,7 +394,10 @@ final class RecentView: FlippedView {
         guard point != lastPointer else { return }
         lastPointer = point
         guard !scrolling, !isHidden, !list.isHidden else { return }
-        highlight(list.hitTest(convert(point,from:nil)) as? RecentRow)
+        let hit=list.hitTest(convert(point,from:nil))
+        let row=hit as? RecentRow ?? hit?.superview as? RecentRow
+        highlight(row)
+        row?.ignoreButton.setHovered(hit === row?.ignoreButton)
     }
     override func mouseExited(with event:NSEvent) {
         lastPointer = nil
@@ -447,12 +508,27 @@ final class RecentView: FlippedView {
                     guard let self, let row, self.rows[i] === row else { return }
                     self.openThread?(row.entry)
                 }
+                row.ignoreButton.invoke = { [weak self, weak row] in
+                    guard let self,let row,self.rows[i] === row,!self.scrolling,!row.ignoreButton.isHidden else {return}
+                    let choices=row.entry.questionChoices.filter{!$0.ignored}
+                    if choices.count==1 {self.ignoreQuestion?(choices[0])}
+                    else if !choices.isEmpty {self.questionMenu?(row,choices)}
+                }
                 rows[i] = row
                 sheet.addSubview(row)
             }
             row.frame = NSRect(x:0,y:CGFloat(i)*line,width:sheet.bounds.width,height:line)
             row.located = item.key==lastPendingKey
             row.refresh(item,now:clock)
+            if item.questionChoices.isEmpty {
+                row.secondary=nil
+            } else if row.secondary==nil {
+                row.secondary = { [weak self,weak row] in
+                    guard let self,let row,self.rows[i] === row,!self.scrolling else {return}
+                    self.questionMenu?(row,row.entry.questionChoices)
+                }
+            }
+            row.ignoreButton.secondary=row.secondary
         }
         shownRange = end-first == entries.count ? tr("\(entries.count) 条","\(entries.count)") : "\(first+1)–\(end) / \(entries.count)"
     }

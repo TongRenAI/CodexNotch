@@ -78,6 +78,15 @@ struct WaitRequest:Equatable {
     var since:Date?
     // An async question can coexist with work in this very same thread.
     var nonblocking = false
+    var canIgnore:Bool { kind == .input && nonblocking }
+}
+
+/// A control or open menu must stay bound to the exact question it displayed.
+/// The request ID includes the turn. The session key includes the host.
+struct QuestionChoice:Equatable {
+    let session:String
+    let request:WaitRequest
+    let ignored:Bool
 }
 
 enum ActivityDisplay {
@@ -138,8 +147,19 @@ struct Session: Equatable {
     }
     var readMarker: ReadMarker = .unknown
     var pending = [WaitRequest]()
+    var ignoredQuestions = [WaitRequest]()
+    var questionChoices:[QuestionChoice] {
+        guard isRunning else {return []}
+        let visible=pending.filter(\.canIgnore).map { QuestionChoice(session:key,request:$0,ignored:false) }
+        let muted=ignoredQuestions.filter(\.canIgnore).map { QuestionChoice(session:key,request:$0,ignored:true) }
+        return (visible+muted).sorted {
+            if $0.ignored != $1.ignored {return !$0.ignored}
+            let a=$0.request, b=$1.request
+            return a.since==b.since ? a.id<b.id : (a.since ?? .distantPast)>(b.since ?? .distantPast)
+        }
+    }
     var needsUser:Bool { isRunning && !pending.isEmpty }
-    var hasAsyncQuestion:Bool { needsUser && pending.allSatisfy(\.nonblocking) }
+    var hasAsyncQuestion:Bool { needsUser && pending.allSatisfy(\.canIgnore) }
     var executing:Bool { isRunning && (!needsUser || hasAsyncQuestion) }
     var waitingLabel:String? {
         guard needsUser,let first=pending.first else {return nil}
@@ -320,5 +340,6 @@ struct Readout: Equatable {
         return d
     }
     static let clockFormat = formatter("HH:mm")
+    static let questionClock = formatter("HH:mm:ss")
     static let resetFormat = formatter(Language.datePattern)
 }

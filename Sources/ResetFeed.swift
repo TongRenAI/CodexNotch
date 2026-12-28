@@ -4,12 +4,13 @@ import Foundation
 /// referenced Tibo post can leave the UI. Do not infer an account credit here.
 struct ResetPost: Equatable {
     enum Kind: String {
-        case planned, landed, banked
+        case planned, landed, banked, hint
         var label:String {
             switch self {
             case .planned: return tr("Tibo 预告将重置","Tibo announced a reset")
             case .landed: return tr("Tibo 已发布重置完成消息","Tibo reported a reset")
             case .banked: return tr("Tibo 提及发放重置卡","Tibo mentioned reset credits")
+            case .hint: return tr("Tibo 动态 · 可能重置","Tibo · Possible reset")
             }
         }
     }
@@ -17,30 +18,115 @@ struct ResetPost: Equatable {
     let date:Date
     let kind:Kind
     let quote:String
-    let target:Date?
-    let approximate:Bool
+    // 预告按事件时间失效。只有“明天”时，跨入美西当天就不再保证事件仍在未来。
+    // 这里的日期边界只用于撤下提示，不能当成实际重置时刻展示。
+    private enum Forecast:Equatable {
+        case at(Date), by(Date), around(Date), tomorrow(Date)
+        var cutoff:Date {
+            switch self {
+            case .at(let t), .by(let t), .around(let t), .tomorrow(let t): return t
+            }
+        }
+    }
+    private let forecast:Forecast?
+    var target:Date? {
+        if case .tomorrow = forecast { return nil }
+        return forecast?.cutoff
+    }
+    var approximate:Bool {
+        if case .around = forecast { return true }
+        return false
+    }
+    func timing(_ formatter:DateFormatter) -> String? {
+        guard let forecast else { return nil }
+        let time = formatter.string(from:forecast.cutoff)
+        switch forecast {
+        case .tomorrow(let day):
+            let label = Self.pacificDay.string(from:day)
+            return tr("美西 \(label)，时间待定","\(label) PT, time TBD")
+        case .at: return time
+        case .by: return tr("\(time) 前","by \(time)")
+        case .around: return tr("\(time) 左右","around \(time)")
+        }
+    }
+    fileprivate static let pacific:Calendar = {
+        var calendar = Calendar(identifier:.gregorian)
+        calendar.timeZone = TimeZone(identifier:"America/Los_Angeles")!
+        return calendar
+    }()
+    private static let pacificDay:DateFormatter = {
+        let format = DateFormatter()
+        format.locale = Language.locale
+        format.timeZone = pacific.timeZone
+        format.dateFormat = tr("M月d日","MMM d")
+        return format
+    }()
 
-    // Accept an explicit Pacific clock only. Don't turn "soon", "EOD" or a hint into a deadline.
-    private static func statedTarget(_ line:String,posted:Date) -> Date? {
-        let pattern = #"\b(?:by|around|at|before)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*(pst|pdt|pt)\b"#
+    // Scope relative days and clocks to the promise. A later "see you tomorrow"
+    // cannot move today's expired deadline forward by a day.
+    private static func statedForecast(_ text:String,event:Range<String.Index>,posted:Date) -> Forecast? {
+        let start = text[..<event.lowerBound].lastIndex(where:{ ".!;".contains($0) }).map { text.index(after:$0) } ?? text.startIndex
+        var end = text[event.upperBound...].firstIndex(where:{ ".!;".contains($0) }) ?? text.endIndex
+        if end < text.endIndex {
+            let tail = text[text.index(after:end)...]
+            if let continuation = tail.range(of:#"^\s*(?:it )?(?:lands? )?(?:by|before|at|around) \d[^.!;]*"#,options:.regularExpression) {
+                end = continuation.upperBound
+            }
+        }
+        let line = String(text[start..<end])
+        guard line.range(of:#"\b(?:yesterday|ago|last night|last week|already|day after tomorrow|was pressed|was completed|finished)\b"#,
+                         options:.regularExpression) == nil else { return nil }
+        let tomorrow = line.range(of:#"\btomorrow\b"#,options:.regularExpression) != nil
+        // “in 10 minutes” must modify the reset itself, never visibility or propagation.
+        let relative = #"\breset (?:will )?(?:lands? |landing |coming )?in ([1-9]\d{0,2}) (minutes?|mins?|hours?|hrs?)\b"#
+        if let regex = try? NSRegularExpression(pattern:relative),
+           let match = regex.firstMatch(in:line,range:NSRange(line.startIndex...,in:line)),
+           let number = Range(match.range(at:1),in:line),let unit = Range(match.range(at:2),in:line),
+           let value = Double(line[number]),!tomorrow {
+            let seconds = value * (line[unit].first == "h" ? 3600:60)
+            guard seconds <= 48*3600 else { return nil }
+            return .at(posted.addingTimeInterval(seconds))
+        }
+        let pattern = #"\b(by|around|at|before)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*(pst|pdt|pt)\b"#
         guard let regex = try? NSRegularExpression(pattern:pattern),
-              let match = regex.firstMatch(in:line,range:NSRange(line.startIndex...,in:line)) else { return nil }
+              let match = regex.firstMatch(in:line,range:NSRange(line.startIndex...,in:line)) else {
+            guard tomorrow, line.range(of:#"\d|\b(?:today|tonight)\b"#,options:.regularExpression) == nil,
+                  let boundary = pacific.dateInterval(of:.day,for:posted)?.end else { return nil }
+            return .tomorrow(boundary)
+        }
         func capture(_ i:Int) -> String? { Range(match.range(at:i),in:line).map { String(line[$0]) } }
-        guard let h = Int(capture(1) ?? ""),h>0,h<=12,let minute = Int(capture(2) ?? "0"), (0..<60).contains(minute) else { return nil }
-        let tz = capture(4)
-        let hour = h%12 + (capture(3) == "pm" ? 12:0)
-        var cal = Calendar(identifier:.gregorian)
-        cal.timeZone = tz == "pt" ? TimeZone(identifier:"America/Los_Angeles")! :
-            TimeZone(secondsFromGMT:tz == "pdt" ? -7*3600:-8*3600)!
-        let day = cal.date(byAdding:.day,value:line.contains("tomorrow") ? 1:0,to:posted) ?? posted
-        guard let deadline = cal.date(bySettingHour:hour,minute:minute,second:0,of:day),
-              (0...36*3600).contains(deadline.timeIntervalSince(posted)) else { return nil }
-        return deadline
+        guard let h = Int(capture(2) ?? ""),h>0,h<=12,let minute = Int(capture(3) ?? "0"), (0..<60).contains(minute),
+              !tomorrow || !line.contains("today") else { return nil }
+        let hour = h%12 + (capture(4) == "pm" ? 12:0)
+        var cal = pacific
+        if capture(5) != "pt" { cal.timeZone = TimeZone(secondsFromGMT:capture(5) == "pdt" ? -7*3600:-8*3600)! }
+        guard let day = cal.date(byAdding:.day,value:tomorrow ? 1:0,to:posted),
+              let deadline = cal.date(bySettingHour:hour,minute:minute,second:0,of:day,matchingPolicy:.strict),
+              cal.isDate(deadline,inSameDayAs:day), deadline > posted else { return nil }
+        switch capture(1) {
+        case "around": return .around(deadline)
+        case "at": return .at(deadline)
+        default: return .by(deadline)
+        }
     }
     var url:URL { URL(string:"https://x.com/thsottiaux/status/"+id)! }
     func relevant(at now:Date) -> Bool {
-        if let target,now > target.addingTimeInterval(approximate ? 3600:0) { return false }
-        return (-120...(kind == .planned ? 36*3600.0 : 24*3600.0)).contains(now.timeIntervalSince(date))
+        guard let forecast else { return false }
+        return date <= now && now < forecast.cutoff
+    }
+
+    /// A button metaphor by itself is too ambiguous. Require a concrete trigger,
+    /// a clock or quota reference, and a short delay before people see a change.
+    /// Never turn a past action or a propagation delay into a scheduled reset.
+    private static func rolloutHint(_ line:String, upcoming:Bool) -> Bool {
+        func match(_ pattern:String) -> Bool { line.range(of:pattern,options:.regularExpression) != nil }
+        guard !line.hasPrefix("@"),
+              !match(#"\b(?:poll|vote|odds|probability|bet|prank|didn't|wasn't|isn't|hasn't|release|model|feature|deploy(?:ed|ment)?|update|app store|shipping|outage)\b"#),
+              upcoming || match(#"\b(?:(?:something|button) (?:was |has been |just |got )*(?:pressed|pushed|clicked)|(?:pressed|pushed|hit|clicked) (?:the |a |that )?(?:big |red |magic )*button|flipped (?:the |a )?switch|switch (?:was |has been )flipped)\b"#),
+              match(#"\b(?:0?[1-9]|1[0-2])(?::[0-5]\d)?\s*(?:am|pm)\s*(?:pst|pdt|pt)\b|\b(?:quota|usage limits?|rate limits?|resets?)\b"#) else { return false }
+        if upcoming && match(#"\breset button\b"#) { return true }
+        guard match(#"\b(?:[1-9]|[1-5]\d|60)\s*(?:mins?|minutes?)\b"#) else { return false }
+        return match(#"\b(?:notice|propagat(?:e|es|ing|ion)|show up|take effect|kick in|be visible|see (?:it|the change|the effect|your limits)|reach everyone)\b"#)
     }
 
     init?(id:String, link:String, date:Date, text:String) {
@@ -56,21 +142,37 @@ struct ResetPost: Equatable {
         }.joined(separator:" ")
         let line = excerpt.lowercased().replacingOccurrences(of:"’",with:"'")
         func match(_ regex:String) -> Bool { line.range(of:regex,options:.regularExpression) != nil }
-        guard match(#"\bresets?\b|\bresetting\b"#), !line.contains("?"),
-              !match(#"\b(no|never|not|won't|can't|cannot|maybe|might|would|could|wish|rumor|hoping|cancelled|canceled|joke|fake|if)\b|\b(claude|gemini|password|referral|giveaway|raffle|trial codes?|individual account)\b"#) else { return nil }
+        guard !line.contains("?"),
+              !match(#"\b(no|never|not|won't|can't|cannot|maybe|might|would|could|wish|rumor|hoping|cancelled|canceled|joke|fake|if)\b|\b(claude|gemini|passwords?|referral|giveaway|raffle|trial codes?|individual account)\b"#) else { return nil }
+        // If the previous reset and the next one are in the same post, take
+        // the clock and any "around" qualifier from the new promise only.
+        let next = line.range(of:#"\btomorrow,? there(?:'s| is| will be) another (?:one|reset)\b.{0,90}?\blands? (?:by|at|around|before)\b"#,options:.regularExpression)
+        let upcomingButton = line.range(of:#"\b(?:(?:something|button|switch) (?:will|is going to) be (?:pressed|pushed|clicked|flipped)|(?:i|we)(?:'ll| will) (?:press|push|click|flip) (?:the |a |that )?(?:big |red |magic |reset )*(?:button|switch))\b"#,options:.regularExpression)
+        let planned = line.range(of:#"\b(?:global |usage |limit )?reset (?:will |is )?(?:lands?\b|landing\b|coming\b|tomorrow\b|today\b|in \d|by\b|at\b|around\b|before\b|scheduled\b|tonight\b)|\b(?:today|tomorrow|tonight),? we (?:will )?reset\b|\bwe(?:'ll| will) (?:be )?reset(?:ting)? (?:again|(?:codex |all |the |your |usage |rate |weekly )*limits?|everyone)|\breset(?:ting)? (?:everyone|all users)(?:'s)? .{0,32}(?:today|tomorrow|tonight|by |in \d)"#, options:.regularExpression)
         if match(#"\bbanked (?:usage |limit )?resets?\b"#) {
             guard match(#"\b(credit|grant|granting|provide|giving|everyone|all users|all paid|activated|online|deposited|rolling out|lands?|available)\b"#) else { return nil }
             kind = .banked
-        } else if match(#"\b(?:global |usage |limit )?reset (?:will |is )?(?:lands?\b|landing\b|coming\b|tomorrow\b|today\b|in \d|by\b|scheduled\b|tonight\b)|\b(?:today|tomorrow|tonight),? we (?:will )?reset\b|\bwe(?:'ll| will) (?:be )?reset(?:ting)? (?:again|(?:codex |all |the |your |usage |rate |weekly )*limits?|everyone)|\breset(?:ting)? (?:everyone|all users)(?:'s)? .{0,32}(?:today|tomorrow|tonight|by |in \d)"#) {
+        } else if planned != nil {
+            kind = .planned
+        } else if let next,
+                  line[..<next.lowerBound].suffix(125).range(of:#"\breset\b"#,options:.regularExpression) != nil {
             kind = .planned
         } else if match(#"\breset (?:has |is |was )?(?:landed|done|complete|completed|live|finished|propagated)\b|\b(?:we(?:'ve| have) reset (?:codex |all |the |your |usage |rate |weekly )*limits?|usage limits (?:have been|were) reset)\b"#) {
             kind = .landed
+        } else if Self.rolloutHint(line,upcoming:upcomingButton != nil) {
+            kind = .hint
         } else { return nil }
         self.id = id
         self.date = date
         quote = String(excerpt.prefix(480))
-        target = kind == .planned ? Self.statedTarget(line,posted:date) : nil
-        approximate = line.contains("around")
+        // “was pressed”属于过去式。即使帖子刚发出，也不能按传播耗时再推一次重置。
+        let event:Range<String.Index>?
+        switch kind {
+        case .planned: event = next ?? planned
+        case .hint: event = upcomingButton
+        case .landed, .banked: event = nil
+        }
+        forecast = event.flatMap { Self.statedForecast(line,event:$0,posted:date) }
     }
 }
 
@@ -132,14 +234,25 @@ enum ResetSource: CaseIterable, Hashable {
                   (root["profile"] as? [String:Any])?["handle"] as? String == "thsottiaux",
                   let raw = root["fetched_at"] as? String, let when = Self.date(raw),
                   (-120...2700).contains(now.timeIntervalSince(when)),
-                  let rows = root["tweets"] as? [[String:Any]], !rows.isEmpty else { return nil }
-            var items = [ResetPost](), readable = false
-            for row in rows.prefix(200) {
+                  let rows = root["tweets"] as? [[String:Any]] else { return nil }
+            let context = root["radar_context"] as? [[String:Any]] ?? []
+            var items = [ResetPost](), seen = Set<String>(), readable = false
+            func ingest(_ row:[String:Any], contextOnly:Bool) {
                 guard let id = row["id"] as? String, let link = row["url"] as? String,let at = row["at"] as? String,
-                      let date = Self.date(at), let text = row["text"] as? String else { continue }
+                      !seen.contains(id),let date = Self.date(at), let text = row["text"] as? String else { return }
                 readable = true
-                if let post = ResetPost(id:id,link:link,date:date,text:text) { items.append(post) }
+                guard let post = ResetPost(id:id,link:link,date:date,text:text) else { return }
+                // The public context lane also contains chatter. Its presence alone
+                // cannot establish a reset, a deadline, or a credit grant.
+                if contextOnly || row["visibility_only"] as? Bool == true {
+                    guard post.kind == .hint else { return }
+                }
+                if post.kind == .hint && row["is_reply"] as? Bool == true { return }
+                seen.insert(id)
+                items.append(post)
             }
+            for row in rows.prefix(200) { ingest(row,contextOnly:false) }
+            for row in context.prefix(100) { ingest(row,contextOnly:true) }
             return readable ? items : nil
         case .radar:
             guard let html = String(data:data,encoding:.utf8),html.contains("TIBO UPDATES") else { return nil }
@@ -158,6 +271,7 @@ enum ResetSource: CaseIterable, Hashable {
                 readable = true
                 let text = english.replacingOccurrences(of:"<br>",with:" ").replacingOccurrences(of:"&#x27;",with:"'")
                     .replacingOccurrences(of:"&amp;",with:"&").replacingOccurrences(of:"&quot;",with:"\"")
+                    .replacingOccurrences(of:"&nbsp;",with:" ")
                 if let post = ResetPost(id:id,link:link,date:date,text:text) { items.append(post) }
             }
             return readable ? items : nil
@@ -174,6 +288,29 @@ final class ResetFeed: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private var candidates = [ResetSource:[ResetPost]]()
     private var generation = 0
     var changed: ((ResetPost?,Date?,String?)->Void)?
+
+    /// A report of completion is silent, but still closes an earlier forecast
+    /// for that Pacific day. Keep a separate forecast for a later day.
+    static func select(_ bySource:[ResetSource:[ResetPost]], at now:Date) -> (post:ResetPost?, label:String?) {
+        let posts = bySource.values.joined()
+        let completed = posts.filter { $0.kind == .landed && $0.date <= now }.map(\.date).max()
+        let selected = posts.filter { post in
+            guard post.relevant(at:now) else { return false }
+            if let completed, post.date <= completed, let target = post.target,
+               ResetPost.pacific.isDate(completed,inSameDayAs:target) { return false }
+            return true
+        }.max { a,b in
+            if a.date != b.date { return a.date < b.date }
+            if (a.kind == .hint) != (b.kind == .hint) { return a.kind == .hint }
+            return a.id < b.id
+        }
+        let sources = bySource.keys.filter { source in
+            guard let selected else { return true }
+            return bySource[source]?.contains { $0.id == selected.id && $0.kind == selected.kind } == true
+        }
+        let label = sources.map(\.name).sorted().joined(separator:" · ")
+        return (selected,label.isEmpty ? nil : label)
+    }
 
     func stop() {
         generation += 1
@@ -205,13 +342,11 @@ final class ResetFeed: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
                     // Coalesce the fast and slow source before surfacing a post. A previous
                     // announcement must not outrank a later completion from the second source.
                     guard self.jobs.isEmpty else { return }
-                    let active = self.candidates.flatMap { src,posts in
-                        now.timeIntervalSince(self.last[src] ?? .distantPast) <= src.interval+120 ? posts : []
+                    let active = self.candidates.filter { src,_ in
+                        now.timeIntervalSince(self.last[src] ?? .distantPast) <= src.interval+120
                     }
-                    let newest = active.filter { $0.date <= now.addingTimeInterval(120) }.max { $0.date < $1.date }
-                    let selected = newest.flatMap { $0.relevant(at:now) ? $0 : nil }
-                    let label = self.last.keys.map(\.name).sorted().joined(separator:" · ")
-                    self.changed?(selected,self.last.values.max(),label.isEmpty ? nil : label)
+                    let selection = Self.select(active,at:now)
+                    self.changed?(selection.post,self.last.values.max(),selection.label)
                 }
             }
         }

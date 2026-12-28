@@ -160,7 +160,7 @@ final class ReminderView:FlippedView {
     let cards = AlertRow("ticket")
     let news = AlertRow("antenna.radiowaves.left.and.right")
     let cardToggle = NotchToggle(tr("重置卡到期提醒","Reset credit reminders"),tip:tr("在重置卡到期前 7 天和 3 天各提醒一次，不自动兑换","Remind me 7 and 3 days before expiry. Credits are never redeemed automatically."))
-    let newsToggle = NotchToggle(tr("公开重置预告通知","Public reset alerts"),tip:tr("开启后仅读取 Codex Reset 和 Codex Radar 的公开动态，不上传任何额度或会话信息","Read public updates from Codex Reset and Codex Radar. No usage or thread data is sent."))
+    let newsToggle = NotchToggle(tr("公开重置预告通知","Public reset alerts"),tip:tr("只提醒未来的重置和线索，到点自动撤下。仅读取 Codex Reset 和 Codex Radar，不上传额度或会话信息。","Upcoming resets and hints only. Alerts expire at the stated time. Reads Codex Reset and Codex Radar without sending usage or chat data."))
     let autoToggle = NotchToggle(tr("回复完成后自动播放","Autoplay after a reply"),tip:tr("本机和 SSH 共用，20 秒内合并播放","Local and SSH completions within 20 seconds share one effect."))
     let preview = Action(tr("预览","Preview"),symbol:"play.fill",hint:tr("预览所选特效（8 秒）","Preview this effect for 8 seconds"))
     let shelf:EffectShelf
@@ -217,16 +217,19 @@ final class ReminderView:FlippedView {
         let fetched = model.newsChecked.map { Readout.clockFormat.string(from:$0) }
         let status:String
         if !model.newsAlerts { status = tr("未开启监测 · 查看公开来源","Off · View sources") }
-        else if let latest, let target = latest.target {
-            status = tr("预计 ","Expected ")+ReminderPresentation.stamp.string(from:target)+(latest.approximate ? tr(" 左右"," approx.") : tr(" 前"," or earlier"))+tr(" · 查看原文"," · View post")
+        else if let latest, let timing = latest.timing(ReminderPresentation.stamp) {
+            status = latest.kind == .hint
+                ? timing+tr(" · 未确认 · 查看原文"," · Unconfirmed · View post")
+                : tr("预计 ","Expected ")+timing+tr(" · 查看原文"," · View post")
         }
-        else if let latest { status = ReminderPresentation.stamp.string(from:latest.date)+tr(" 发帖 · 查看原文"," · View post") }
-        else if let fetched { status = fetched+tr(" 已检查 · 暂无明确预告"," · No reset announced") }
+        else if let fetched { status = fetched+tr(" 已检查 · 暂无后续重置预告"," · No upcoming reset") }
         else { status = model.fetching ? tr("正在查询公开动态…","Checking public posts…") : tr("来源暂不可用，请稍后刷新","Source unavailable. Try again later.") }
         let flag=latest.map{model.receipts.hasRead($0) ? tr("已读","Read"):tr("未读","Unread")}
         let heading=(latest?.kind.label ?? tr("重置预告","Reset news"))+(flag.map{"  ·  "+$0} ?? "")
+        let note = latest?.kind == .hint ? tr("原帖提到了未来的操作，是否重置尚未确认。请以个人用量为准。\n",
+                                              "The wording suggests a possible reset. Check your usage to confirm.\n") : ""
         news.update(title:heading,detail:status,color:Ink.sky,
-                    tip:latest.map { $0.quote+"\n"+(model.newsSource ?? "") } ?? model.newsSource ?? tr("查看 Tibo、Codex Radar 和 Codex Reset","View Tibo, Codex Radar and Codex Reset"))
+                    tip:latest.map { note+$0.quote+"\n"+(model.newsSource ?? "") } ?? model.newsSource ?? tr("查看 Tibo、Codex Radar 和 Codex Reset","View Tibo, Codex Radar and Codex Reset"))
         needsDisplay = true
     }
     override func draw(_ dirtyRect:NSRect) {

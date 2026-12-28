@@ -119,18 +119,18 @@ final class NotchNotifications: NSObject, UNUserNotificationCenterDelegate {
 
     func notify(_ post:ResetPost) {
         let sent = defaults.stringArray(forKey:newsKey) ?? []
-        guard enabled(.news), post.relevant(at:Date()), !sent.contains(post.id), !deliveredNews.contains(post.id),
+        guard enabled(.news), post.relevant(at:Date()), let timing = post.timing(Self.stamp),
+              !sent.contains(post.id), !deliveredNews.contains(post.id),
               post.date.timeIntervalSince1970 > defaults.double(forKey:latestKey) else { return }
         deliveredNews.insert(post.id)
         onFreshPost?()
         let content = UNMutableNotificationContent()
         content.title = "Codex · "+post.kind.label
-        if let target = post.target {
-            let time=Self.stamp.string(from:target)
-            let whenText = post.approximate ? tr("\(time) 左右","around \(time)") : tr("\(time) 前","by \(time)")
-            content.body = tr("预计当地时间\(whenText)，以原帖及个人用量为准。","Expected \(whenText) local time. Check the source and your usage to confirm.")
+        if post.kind == .hint {
+            content.body = tr("\(timing) 可能重置，尚未确认。请以个人用量为准。",
+                              "Possible reset \(timing), still unconfirmed. Check your usage.")
         } else {
-            content.body = tr("原帖时间 \(Self.stamp.string(from:post.date))（当地时间）。查看原文确认时间与适用套餐，到账以个人用量为准。","Posted at \(Self.stamp.string(from:post.date)) local time. See the post for timing and eligible plans. Check your own usage to confirm.")
+            content.body = tr("预计 \(timing)。请以原帖及个人用量为准。","Expected \(timing). Check the source and your usage to confirm.")
         }
         content.sound = .default
         center.add(UNNotificationRequest(identifier:"notch.post."+post.id,content:content,trigger:nil)) { [weak self] error in

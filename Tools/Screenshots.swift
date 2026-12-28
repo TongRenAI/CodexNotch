@@ -75,8 +75,8 @@ private final class Legend:FlippedView {
         quota(4,nil,tr("等待有效读数","Waiting for a valid reading"))
         quota(5,76,tr("新增重置卡，短暂显示绿点","New reset credit · brief green dot"),card:.cardAdded)
         quota(6,76,tr("重置卡将在 4 至 7 天内到期","Credit expires in 4 to 7 days"),card:.sevenDays)
-        quota(7,76,tr("3 天内到期，还有未读重置消息","Due within 3 days · unread reset news"),card:.threeDays,post:.newPost)
-        quota(8,76,tr("重置消息已读，仍在有效期内","Reset news seen and still current"),post:.seenPost)
+        quota(7,76,tr("3 天内到期，还有未读重置预告","Due within 3 days · unread forecast"),card:.threeDays,post:.newPost)
+        quota(8,76,tr("重置预告已读，预计时间还没到","Upcoming reset · forecast read"),post:.seenPost)
         func tasks(_ i:Int,_ state:Activity,_ text:String,animated:Bool=false) {
             let wing=Wing(.activity)
             wing.frame=box
@@ -176,7 +176,17 @@ private final class Legend:FlippedView {
         NSApplication.shared.setActivationPolicy(.prohibited)
         precondition(Language.isChinese==(suffix=="zh"),"Unexpected macOS language")
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
-        let state=readout()
+        let sample=readout()
+        var state=sample
+        var rows=sample.activity.sessions
+        rows[1].pending[0].nonblocking=true
+        state.activity = .ready(rows)
+        // Synthetic post and ID. This gallery has no network client or link handler.
+        let posted=now.addingTimeInterval(-1200)
+        let id=String((UInt64(posted.timeIntervalSince1970*1000)-1288834974657)<<22)
+        let upcoming=ResetPost(id:id,link:"https://x.com/thsottiaux/status/"+id,date:posted,
+                               text:"At 4pm PT tomorrow, something will be pressed. It takes 10 minutes to notice.")!
+        precondition(upcoming.kind == .hint && upcoming.relevant(at:now))
         let rect=NSRect(x:0,y:0,width:868,height:470)
         let window=NSWindow(contentRect:rect,styleMask:.borderless,backing:.buffered,defer:false)
         window.isReleasedWhenClosed=false
@@ -189,7 +199,9 @@ private final class Legend:FlippedView {
             ground.addSubview(view)
             view.preferences.snapshot=QuotaSnapshot(scope:"demo",checked:now,weekly:state.weekly,cards:[card],shared:false)
             view.preferences.cardAlerts=true
-            view.preferences.newsAlerts=false
+            view.preferences.newsAlerts=true
+            view.preferences.newsChecked=now
+            view.preferences.latest=upcoming
             view.preferences.effect = .aurora
             view.render(state,at:placement,page:page)
             view.frame.origin.x = page == .reminders ? 25:446
@@ -201,6 +213,8 @@ private final class Legend:FlippedView {
             check(view)
         }
         precondition(left.motion.on && right.motion.isHidden)
+        precondition(left.left.possibleReset && left.left.messageKind == .newPost)
+        precondition(right.recent.rows[1]?.ignoreButton.isHidden == false)
         precondition(right.recent.rows.count==6 && right.recent.unread.count==1 && right.recent.waiting.count==1)
         precondition(Ink.width(left.refresh.label,Ink.type(12))>0)
         for item in left.reminders.effects {
@@ -210,7 +224,7 @@ private final class Legend:FlippedView {
             precondition(Ink.width(issue.text,Ink.type(12,.regular,digits:true))<226)
         }
         write(paint(ground),to:folder.appendingPathComponent("panels-"+suffix+".png"))
-        let legend=Legend(with:state)
+        let legend=Legend(with:sample)
         window.setContentSize(legend.frame.size)
         window.contentView=legend
         write(paint(legend),to:folder.appendingPathComponent("indicators-"+suffix+".png"))

@@ -186,7 +186,7 @@ struct ReminderTests {
         var receipts=NewsReceipts(ids:["bad",""])
         expect(receipts.ids.isEmpty && !receipts.hasRead(post),"start unread without persisted text")
         let otherID=String(UInt64(post.id)!+1)
-        let follow=ResetPost(id:otherID,link:"https://x.com/thsottiaux/status/"+otherID,date:posted,text:"Reset done.")!
+        let follow=ResetPost(id:otherID,link:"https://x.com/thsottiaux/status/"+otherID,date:posted,text:"Reset lands at 9pm PST.")!
         func view(_ post:ResetPost?,_ t:Double,_ visible:Bool=true)->Bool {
             receipts.observe(post,displayed:visible,now:posted.addingTimeInterval(t))
         }
@@ -203,10 +203,38 @@ struct ReminderTests {
         let target = fresh![0].target!
         fmt.timeZone = TimeZone(identifier:"Asia/Shanghai")!
         expect(fmt.string(from:target)=="2026-12-12 12:00:00","8 pm PST in December mapped to Beijing")
-        expect(!fresh![0].relevant(at:target.addingTimeInterval(1)),"do not advertise expired window")
+        expect(post.relevant(at:target.addingTimeInterval(-1)) && !post.relevant(at:target) &&
+               !post.relevant(at:target.addingTimeInterval(1)),"withdraw at the exact instant, without a grace period")
         let pacific = ResetPost(id:sourceID,link:linkBase,date:posted,text:"Global reset tomorrow around 4pm PT.")!
         expect(fmt.string(from:pacific.target!)=="2026-12-13 08:00:00" && pacific.approximate,"tomorrow in the speaker's timezone")
-        expect(ResetPost(id:sourceID,link:linkBase,date:posted,text:"Tomorrow, we reset again. By EOD.")?.target==nil,"no invented time")
+        expect(!pacific.relevant(at:pacific.target!) && !pacific.relevant(at:pacific.target!.addingTimeInterval(3599)),
+               "around is not an extra hour")
+        func forecast(_ line:String) -> ResetPost {
+            ResetPost(id:sourceID,link:linkBase,date:posted,text:line)!
+        }
+        let untimed = forecast("Tomorrow, we reset again. By EOD.")
+        let midnight = ISO8601DateFormatter().date(from:"2026-12-12T08:00:00Z")!
+        expect(untimed.target==nil && untimed.relevant(at:midnight.addingTimeInterval(-1)) &&
+               !untimed.relevant(at:midnight),"tomorrow without a time never invents a deadline")
+        expect(untimed.timing(fmt) == "美西 12月12日，时间待定","use a dated Pacific label without a fabricated clock")
+        expect(forecast("Reset lands tomorrow. Lands by 4pm PST.").target == pacific.target,
+               "keep an explicit follow-up clock with tomorrow's schedule")
+        expect(forecast("Reset landed around 9am PST. Reset lands tomorrow by 4pm PST.").target == pacific.target,
+               "the next standalone promise has its own date and clock")
+        expect(forecast("Reset lands at 4pm PST today.").target == ISO8601DateFormatter().date(from:"2026-12-12T00:00:00Z"),
+               "today is relative to the Pacific post date")
+        let relative=forecast("Reset in 10 minutes.")
+        expect(relative.target == posted.addingTimeInterval(600) && relative.relevant(at:posted.addingTimeInterval(599)) &&
+               !relative.relevant(at:posted.addingTimeInterval(600)),"relative countdown anchored to post time")
+        expect(!relative.relevant(at:posted.addingTimeInterval(-1)),"do not publish an event before its post")
+        for line in ["Reset lands by 12pm PST today.", "Reset lands today.", "Reset coming soon.",
+                     "Reset lands by 12pm PST. See you tomorrow!", "Reset lands at 4pm PST yesterday.",
+                     "Reset lands at 1:00 pm PST.", "Reset lands tomorrow around 25pm PT.",
+                     "Reset completed.", "Banked reset is online.", "We flipped the switch for usage limits. Give it 10 minutes to show up."] {
+            let report=forecast(line)
+            expect(!report.relevant(at:posted) && !report.relevant(at:posted.addingTimeInterval(3600)) &&
+                   report.timing(fmt)==nil,"no fallback based on post age: "+line)
+        }
         expect(fresh![0].relevant(at:posted) && !fresh![0].relevant(at:now),"filter old signals")
         expect(try feed(now)==nil,"reject delayed cache")
         payload["stale"] = true
@@ -219,6 +247,121 @@ struct ReminderTests {
         let radar = ResetSource.radar.posts(in:Data(html.utf8),now:posted)
         expect(radar==fresh && restored.hasRead(radar![0]),"same post on different aggregators stays read")
         expect(ResetSource.radar.posts(in:Data("<html></html>".utf8),now:now)==nil,"layout failed")
+
+        // A timed action buried in the public context lane. The accompanying
+        // text is not a promise about an individual account.
+        let hintID = "2137338978378641753"
+        let hintLink = "https://x.com/thsottiaux/status/"+hintID
+        let hintText = "At 4pm PST today, something was pressed. It takes 10-15 minutes for the world to notice."
+        let hintAt = "2026-12-28T00:04:56Z"
+        let hintDate = ISO8601DateFormatter().date(from:hintAt)!
+        let contextRow:Object = ["id":hintID,"url":hintLink,"text":hintText,"at":hintAt,
+                                 "display_kind":"context","visibility_only":true]
+        let previous:Object = ["id":"2136995950824673692","url":"https://x.com/thsottiaux/status/2136995950824673692",
+                               "at":"2026-12-27T01:21:52Z",
+                               "text":"Plus reset got delayed, but is done now. Tomorrow there is another one. Lands by 4pm PST."]
+        let current:Object = ["version":1,"stale":false,"profile":["handle":"thsottiaux"],
+                              "fetched_at":hintAt,"tweets":[previous],"radar_context":[contextRow]]
+        payload = current
+        let mixed = try feed(hintDate)!
+        expect(mixed.count==2,"keep the announcement and the newer hint")
+        let plan=mixed[0], hint=mixed[1]
+        expect(plan.kind == .planned && plan.target == ISO8601DateFormatter().date(from:"2026-12-28T00:00:00Z"),
+               "second sentence schedules another reset for tomorrow in Pacific time")
+        let twoClocks = ResetPost(id:plan.id,link:plan.url.absoluteString,date:plan.date,
+                                 text:"Plus reset completed around 5pm PST. Tomorrow there's another one. Lands by 4pm PST.")
+        expect(twoClocks?.kind == .planned && twoClocks?.target == plan.target && twoClocks?.approximate == false,
+               "do not transfer the first clock or approximation to tomorrow")
+        expect(kind("Tomorrow there is another one. Lands by 4pm PST.")==nil,"another one needs a reset antecedent")
+        expect(!plan.relevant(at:hintDate) && plan.relevant(at:plan.date),"elapsed plan correctly expires")
+        expect(hint.id==hintID && hint.kind == .hint && hint.url.absoluteString==hintLink &&
+               hint.target==nil && !hint.approximate,"indirect action has no invented deadline")
+        expect(!hint.relevant(at:hintDate) && !hint.relevant(at:hintDate.addingTimeInterval(7200)),
+               "an already pressed button is never upcoming, even before propagation ends")
+        expect(ResetFeed.select([.feed:mixed],at:plan.target!.addingTimeInterval(-1)).post==plan &&
+               ResetFeed.select([.feed:mixed],at:plan.target!).post==nil,"exact cutoff for the original announcement")
+        let elapsed=ResetPost(id:hintID,link:hintLink,date:hintDate,text:"Reset lands by 4pm PST today.")!
+        expect(!elapsed.relevant(at:hintDate) && !elapsed.relevant(at:hintDate.addingTimeInterval(600)),
+               "late post about 4pm must not become tomorrow's forecast")
+        let plannedButton=ResetPost(id:hintID,link:hintLink,date:hintDate,text:"I'll press the reset button at 4pm PST tomorrow.")!
+        expect(plannedButton.kind == .hint && plannedButton.relevant(at:hintDate) &&
+               fmt.string(from:plannedButton.target!)=="2026-12-29 08:00:00","explicit forecast of a button press is still tentative")
+        expect(kind("Pressed the button at 9:15 am PDT. Allow 5–10 mins to propagate.") == .hint,"another phrasing")
+        expect(kind("We flipped the switch for usage limits. Give it 10 minutes to show up.") == .hint,"quota reference")
+        for noise in ["At 4pm PST I pressed the button.", "Give it 15 mins, should be all set",
+                      "The holidays are testing our GPU fleet.", "This may take 10 minutes to propagate.",
+                      "At 4pm PT, something was pressed. Nothing to see.",
+                      "I pressed the button at 4pm PT. Model release will take 10 minutes to propagate.",
+                      "@someone "+hintText, "Just a joke. "+hintText, "Poll: "+hintText,
+                      "What if "+hintText, "No reset. "+hintText, "Password reset. "+hintText,
+                      "At 4pm PT, I pressed the button. I have a meeting in 10 minutes.",
+                      "Maybe tomorrow there is another one. Lands by 4pm PST."] {
+            expect(kind(noise)==nil,"ignore unrelated or ambiguous chatter: "+noise)
+        }
+        var choice = ResetFeed.select([.feed:mixed,.radar:[plan]],at:hintDate)
+        expect(choice.post==nil,"no reminder from a past action")
+        let radarHint = html.replacingOccurrences(of:sourceID,with:hintID)
+            .replacingOccurrences(of:"2026-12-11T21:00:18+00:00",with:hintAt)
+            .replacingOccurrences(of:"Reset lands by 8pm PST.",with:hintText)
+        let second=ResetSource.radar.posts(in:Data(radarHint.utf8),now:hintDate)!
+        choice=ResetFeed.select([.feed:mixed,.radar:second],at:hintDate)
+        expect(second==[hint] && choice.post==nil,"neither site can revive this morning's hint")
+        var hints=NewsReceipts()
+        expect(!hints.markRead(hint,now:hintDate),"no read receipt for suppressed history")
+        let futureText="At 4pm PST tomorrow, something will be pressed. It takes 10-15 minutes for the world to notice."
+        var futureRow=contextRow
+        futureRow["text"]=futureText
+        payload["radar_context"]=[futureRow]
+        let upcoming = try feed(hintDate)!.last!
+        let otherSource=ResetSource.radar.posts(in:Data(radarHint.replacingOccurrences(of:hintText,with:futureText).utf8),now:hintDate)!
+        expect(upcoming.kind == .hint && upcoming.target == ISO8601DateFormatter().date(from:"2026-12-29T00:00:00Z"),
+               "future wording points to next Beijing morning")
+        expect(upcoming.relevant(at:upcoming.target!.addingTimeInterval(-1)) && !upcoming.relevant(at:upcoming.target!),
+               "uncertain hint expires as precisely as a firm announcement")
+        choice=ResetFeed.select([.feed:[plan,upcoming],.radar:otherSource],at:hintDate)
+        expect(otherSource == [upcoming] && choice.post == upcoming && choice.label == "Codex Radar · Codex Reset",
+               "two sources attribute the same upcoming hint")
+        expect(hints.markRead(upcoming,now:hintDate) && hints.hasRead(otherSource[0]),"cross-source read state for upcoming hints")
+        payload=current
+        let laterID=String(UInt64(hintID)! + (UInt64(60000)<<22))
+        let confirmed=ResetPost(id:laterID,link:"https://x.com/thsottiaux/status/"+laterID,
+                                date:hintDate.addingTimeInterval(60),text:"Reset completed.")!
+        choice=ResetFeed.select([.feed:mixed,.radar:[confirmed]],at:confirmed.date)
+        expect(choice.post==nil && !hints.hasRead(confirmed),"confirmation is silent")
+        let sameDay=ResetPost(id:hintID,link:hintLink,date:hintDate,text:"Reset lands by 6pm PST today.")!
+        expect(ResetFeed.select([.feed:[sameDay],.radar:[confirmed]],at:confirmed.date).post==nil,
+               "early confirmed completion closes same-day announcement")
+        expect(ResetFeed.select([.feed:[upcoming],.radar:[confirmed]],at:confirmed.date).post==upcoming,
+               "today's confirmation cannot erase a separate forecast for tomorrow")
+        let cardPost=ResetPost(id:laterID,link:confirmed.url.absoluteString,date:confirmed.date,text:"Banked reset is online.")!
+        expect(ResetFeed.select([.feed:[upcoming],.radar:[cardPost]],at:cardPost.date).post==upcoming,
+               "unrelated banked credit should not mask the next forecast")
+        expect(ResetFeed.select([.feed:mixed],at:hintDate.addingTimeInterval(21601)).post==nil,"no resurrected old plan")
+        let stronger=ResetPost(id:hintID,link:hintLink,date:hintDate,text:"Reset completed.")!
+        expect(ResetFeed.select([.feed:[hint],.radar:[stronger]],at:hintDate).post==nil,
+               "same-time confirmations and reports of past actions stay silent")
+        payload["tweets"]=[contextRow]
+        expect(try feed(hintDate)==[hint],"same ID in both arrays")
+        payload["tweets"]=[Object]()
+        expect(try feed(hintDate)==[hint],"context can be the only source")
+        for (field,value) in [("url","https://x.com/impostor/status/"+hintID),("at","2026-12-27T00:04:56Z"),
+                              ("text","Reset completed."),("text","Banked reset is online."),("text","It is time")] {
+            var copy=contextRow
+            copy[field]=value
+            payload["radar_context"]=[copy]
+            expect(try feed(hintDate)?.isEmpty==true,"context validation: "+field)
+        }
+        var reply=contextRow
+        reply["is_reply"]=true
+        payload["radar_context"]=[reply]
+        expect(try feed(hintDate)?.isEmpty==true,"exclude a reply about one person")
+        payload=current
+        payload["profile"]=["handle":"other"]
+        expect(try feed(hintDate)==nil,"context must come from Tibo")
+        payload=current
+        expect(try feed(hintDate.addingTimeInterval(2701))==nil,"reject stale context snapshot")
+        payload["stale"]=true
+        expect(try feed(hintDate)==nil,"context obeys source freshness")
         if CommandLine.arguments.count>3 {
             let json = try Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments[2]))
             let page = try Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments[3]))

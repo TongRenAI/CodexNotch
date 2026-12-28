@@ -68,6 +68,7 @@ final class IslandView: FlippedView {
         right.frame = NSRect(x:w-(w-p.width)/2-p.side, y:0, width:p.side, height:strip)
         left.attention = preferences.attention(at:state.now)
         left.newsLight = preferences.newsLight(at:state.now)
+        left.possibleReset = preferences.visiblePost(at:state.now)?.kind == .hint
         left.refresh(state)
         right.refresh(state)
         [refresh,fold,clear,quit].forEach { $0.isHidden = !expanded }

@@ -1,6 +1,25 @@
 import Foundation
 import SQLite3
 
+/// A successful turn/start or a live turn-progress event on this desktop.
+/// These hints have a thread ID but no host ID. Only the catalog can give
+/// them SSH provenance. Neither a catalog timestamp nor a timeout is a reply.
+struct SSHRun {
+    let started:Date
+    let observed:Date
+    let turn:UUID?
+    static let freshness:TimeInterval = 5*60
+
+    func visible(at now:Date,launch:Date?,updated:Date)->Bool {
+        guard let launch,started>=launch.addingTimeInterval(-1),started<=observed,
+              (-2...Self.freshness).contains(now.timeIntervalSince(observed)) else {return false}
+        // A newer host snapshot can supersede the last observed progress
+        // even without a completion notification. Recency may still refer
+        // to an older input if the start was outside the retained log tail.
+        return !(updated>observed && updated<=now.addingTimeInterval(2))
+    }
+}
+
 /// A serial, read-only session index. The separate request reader runs after
 /// the query and only for active turns with a validated event stream.
 final class SessionStore {
@@ -19,8 +38,10 @@ final class SessionStore {
     // A resumed thread may have a file named rollout-…-<thread>_<segment>.jsonl.
     // Codex keeps the stable thread ID for navigation but keys the new turns
     // by segment. Require the exact owner, a distinct non-thread ID, and a
-    // newer latest turn whose start agrees with desktop recency to the second.
-    // Use the index alone so even large or offloaded files need no history scan.
+    // newer latest turn. A follow-up can advance recency without starting a
+    // new turn. With different times, require either a closed interval around
+    // recency or fresh desktop activity for this exact local conversation.
+    // ?3 is optional; completion queries leave it NULL. Never count it directly.
     private static let segmentKey = """
     CASE WHEN length(s.id)=36 AND s.recency_at_ms>0
               AND substr(s.rollout_path,-80,38)='-' || s.id || '_'
@@ -28,11 +49,21 @@ final class SessionStore {
               AND length(replace(substr(s.rollout_path,-42,36),'-',''))=32
               AND substr(s.rollout_path,-42,36) NOT GLOB '*[^a-fA-F0-9-]*'
               AND NOT EXISTS (SELECT 1 FROM main.threads other WHERE other.id=substr(s.rollout_path,-42,36))
-              AND (SELECT n.started_at FROM history.thread_turns n
+              AND (SELECT n.started_at > coalesce(
+                       (SELECT o.started_at FROM history.thread_turns o
+                        WHERE o.thread_id=s.id ORDER BY o.rollout_ordinal DESC LIMIT 1),0)
+                     AND CASE
+                       WHEN n.started_at=CAST(s.recency_at_ms/1000 AS INTEGER) THEN 1
+                       WHEN n.started_at>CAST(s.recency_at_ms/1000 AS INTEGER) THEN 0
+                       WHEN n.status IN ('completed','interrupted','failed')
+                         THEN n.completed_at>=CAST(s.recency_at_ms/1000 AS INTEGER)
+                       WHEN n.status='inProgress' AND n.completed_at IS NULL
+                         THEN EXISTS (SELECT 1 FROM json_each(?3) a
+                                      WHERE a.key=s.id AND a.value>=n.started_at-5)
+                       ELSE 0 END
+                   FROM history.thread_turns n
                    WHERE n.thread_id=substr(s.rollout_path,-42,36)
-                   ORDER BY n.rollout_ordinal DESC LIMIT 1)=CAST(s.recency_at_ms/1000 AS INTEGER)
-              AND coalesce((SELECT o.started_at FROM history.thread_turns o
-                   WHERE o.thread_id=s.id ORDER BY o.rollout_ordinal DESC LIMIT 1),0)<CAST(s.recency_at_ms/1000 AS INTEGER)
+                   ORDER BY n.rollout_ordinal DESC LIMIT 1)
              THEN substr(s.rollout_path,-42,36) ELSE s.id END
     """
     private(set) var historyKey = "s.id"
@@ -201,15 +232,16 @@ final class SessionStore {
     }
 
     func read(now: Date = Date(), desktopLaunch: Date? = nil, desktopClosed: Bool = false,
-              expanded: Bool = false) throws -> [Session] {
+              expanded: Bool = false, sshRuns:[String:SSHRun] = [:]) throws -> [Session] {
         let marks = desktopClosed ? SidebarReadState() : SidebarReadState.load(home:home)
         readStateAvailable = marks.available
+        // Use the same optional desktop index for SSH rows and corroboration of
+        // local activity. A desktop marker by itself never creates a session.
+        var activeLocal = [String:Int64]()
+        let remote = desktopClosed ? [] : readDesktopIndex(now:now,desktopLaunch:desktopLaunch,
+            expanded:expanded,marks:marks,activeLocal:&activeLocal,sshRuns:sshRuns)
         let local = try readLocal(now:now,desktopLaunch:desktopLaunch,desktopClosed:desktopClosed,
-                                  expanded:expanded,marks:marks)
-        guard !desktopClosed else { return local }
-        // The desktop index is optional. Missing or incompatible metadata must
-        // not hide local conversations or affect the quota client.
-        let remote = readSSH(now:now,desktopLaunch:desktopLaunch,expanded:expanded,marks:marks)
+                                  expanded:expanded,marks:marks,activeLocal:activeLocal)
         guard !remote.isEmpty else { return local }
         let combined = local + remote
         guard expanded else { return combined }
@@ -219,7 +251,8 @@ final class SessionStore {
     }
 
     /// Desktop sessions from before an app restart can be orphaned. Other clients are filtered by freshness.
-    private func readLocal(now:Date,desktopLaunch:Date?,desktopClosed:Bool,expanded:Bool,marks:SidebarReadState) throws -> [Session] {
+    private func readLocal(now:Date,desktopLaunch:Date?,desktopClosed:Bool,expanded:Bool,
+                           marks:SidebarReadState,activeLocal:[String:Int64]) throws -> [Session] {
         do {
             try prepare()
             guard let statement = expanded ? listScan : scan else { throw Failure.incompatible }
@@ -227,6 +260,11 @@ final class SessionStore {
             if !expanded, !marks.localCandidates.isEmpty,
                let json = try? JSONEncoder().encode(marks.localCandidates) {
                 sqlite3_bind_text(statement,2,String(decoding:json,as:UTF8.self),-1,
+                                  unsafeBitCast(-1,to:sqlite3_destructor_type.self))
+            }
+            if !activeLocal.isEmpty, sqlite3_bind_parameter_count(statement) >= 3,
+               let json = try? JSONEncoder().encode(activeLocal) {
+                sqlite3_bind_text(statement,3,String(decoding:json,as:UTF8.self),-1,
                                   unsafeBitCast(-1,to:sqlite3_destructor_type.self))
             }
             sqlite3_bind_int64(statement, 1, Int64(now.timeIntervalSince1970) - 86400)
@@ -275,8 +313,10 @@ final class SessionStore {
                         guard let stream=inputs[id] else {continue}
                         let events=waiting.read(stream,thread:id,now:now)
                         if !events.isEmpty {
-                            // One request may appear both in history and in its delivery stream.
-                            let kinds=Set(events.map(\.kind))
+                            // Only blocking events can stand in for a blocking
+                            // history item. Muting a concurrent async prompt
+                            // must never hide a real input or approval.
+                            let kinds=Set(events.filter{!$0.canIgnore}.map(\.kind))
                             sessions[index].pending.removeAll{kinds.contains($0.kind)}
                             sessions[index].pending.append(contentsOf:events)
                         }
@@ -294,9 +334,10 @@ final class SessionStore {
 }
 
 private extension SessionStore {
-    /// Read only the desktop's local copy of the SSH index. No network, remote
-    /// commands, chat bodies, account identifiers or authentication material.
-    func readSSH(now:Date,desktopLaunch:Date?,expanded:Bool,marks:SidebarReadState) -> [Session] {
+    /// Read only the desktop's local index. No network, remote commands,
+    /// chat bodies, account identifiers or authentication material.
+    func readDesktopIndex(now:Date,desktopLaunch:Date?,expanded:Bool,marks:SidebarReadState,
+                          activeLocal:inout [String:Int64],sshRuns:[String:SSHRun]) -> [Session] {
         let url = home.appendingPathComponent("sqlite/codex.db")
         var handle: OpaquePointer?
         var cursor: OpaquePointer?
@@ -315,29 +356,69 @@ private extension SessionStore {
         let canReadActivity = sqlite3_table_column_metadata(handle,"main","active_chat_turns","observed_at_ms",
             nil,nil,nil,nil,nil) == SQLITE_OK
         let liveOnly = !expanded && !marks.hasRemoteCandidates
-        if !canReadActivity && liveOnly { return [] }
+        if !canReadActivity && liveOnly && sshRuns.isEmpty { return [] }
+        let oldest = max(now.addingTimeInterval(-86400),desktopLaunch?.addingTimeInterval(-5) ?? .distantPast)
+        func bindWindow(_ query:OpaquePointer?) {
+            sqlite3_bind_int64(query,1,Int64(oldest.timeIntervalSince1970*1000))
+            sqlite3_bind_int64(query,2,Int64(now.addingTimeInterval(5).timeIntervalSince1970*1000))
+        }
+        if canReadActivity {
+            // A thread ID may also occur on an SSH host. In that case the
+            // host-less activity table cannot safely identify the local turn.
+            // Start with the small active set and group by ID to avoid a
+            // per-catalog-row scan for duplicate hosts on every poll.
+            let activeSQL = """
+                SELECT a.thread_id, max(a.observed_at_ms)/1000
+                FROM active_chat_turns a
+                CROSS JOIN local_thread_catalog c ON c.thread_id=a.thread_id
+                LEFT JOIN local_thread_catalog_hosts h ON h.host_id=c.host_id
+                WHERE a.observed_at_ms BETWEEN ?1 AND ?2
+                GROUP BY a.thread_id
+                HAVING count(DISTINCT c.host_id)=1
+                   AND max(h.host_kind='local' AND c.missing_candidate=0
+                     AND c.source_kind IN ('vscode','cli','exec','desktop','appServer')
+                     AND (c.thread_source IS NULL OR c.thread_source='user'))=1
+                """
+            var local:OpaquePointer?
+            defer { sqlite3_finalize(local) }
+            if sqlite3_prepare_v2(handle,activeSQL,-1,&local,nil)==SQLITE_OK {
+                bindWindow(local)
+                while sqlite3_step(local)==SQLITE_ROW {
+                    guard let raw=sqlite3_column_text(local,0),sqlite3_column_bytes(local,0)==36 else {continue}
+                    let id=String(cString:raw)
+                    if UUID(uuidString:id) != nil {activeLocal[id]=sqlite3_column_int64(local,1)}
+                }
+            }
+        }
+        let uniqueHost = """
+            NOT EXISTS (SELECT 1 FROM local_thread_catalog other
+                        WHERE other.thread_id=c.thread_id AND other.host_id<>c.host_id)
+            """
         let activity = canReadActivity ? """
             (SELECT max(a.observed_at_ms) / 1000.0 FROM active_chat_turns a
              WHERE a.thread_id=c.thread_id AND a.observed_at_ms BETWEEN ?1 AND ?2
-             AND NOT EXISTS (SELECT 1 FROM local_thread_catalog other
-                 WHERE other.thread_id=c.thread_id AND other.host_id<>c.host_id))
+             AND \(uniqueHost))
             """ : "NULL"
+        let candidate = sshRuns.isEmpty ? "0" : """
+            (c.thread_source='user' AND c.thread_id IN (SELECT value FROM json_each(?3)) AND \(uniqueHost))
+            """
         let sql = """
             SELECT c.thread_id, c.host_id, substr(c.display_title,1,96), c.cwd, c.source_updated_at,
-                   coalesce(nullif(c.source_recency_at,0),c.source_updated_at), \(activity) AS live_since
+                   coalesce(nullif(c.source_recency_at,0),c.source_updated_at), \(activity) AS live_since,
+                   \(candidate) AS has_stream
             FROM local_thread_catalog c
             JOIN local_thread_catalog_hosts h ON h.host_id=c.host_id AND h.host_kind='ssh'
             WHERE c.missing_candidate=0
               AND c.source_kind IN ('vscode','cli','exec','desktop','appServer')
               AND (c.thread_source IS NULL OR c.thread_source='user')
-              \(liveOnly ? "AND live_since IS NOT NULL" : "")
+              \(liveOnly ? "AND (live_since IS NOT NULL OR has_stream)" : "")
             ORDER BY c.host_id,c.thread_id
             """
         guard sqlite3_prepare_v2(handle,sql,-1,&cursor,nil) == SQLITE_OK else { return [] }
-        if canReadActivity {
-            let oldest = max(now.addingTimeInterval(-86400),desktopLaunch?.addingTimeInterval(-5) ?? .distantPast)
-            sqlite3_bind_int64(cursor,1,Int64(oldest.timeIntervalSince1970*1000))
-            sqlite3_bind_int64(cursor,2,Int64(now.addingTimeInterval(5).timeIntervalSince1970*1000))
+        if canReadActivity { bindWindow(cursor) }
+        if !sshRuns.isEmpty,let data=try? JSONEncoder().encode(Array(sshRuns.keys)) {
+            sqlite3_bind_text(cursor,3,String(decoding:data,as:UTF8.self),-1,
+                              unsafeBitCast(-1,to:sqlite3_destructor_type.self))
         }
         func field(_ column:Int32) -> String {
             guard let text = sqlite3_column_text(cursor,column) else { return "" }
@@ -349,13 +430,19 @@ private extension SessionStore {
             case SQLITE_ROW:
                 let id = field(0), host = clean(field(1))
                 guard UUID(uuidString:id) != nil, !host.isEmpty else { continue }
-                let live = sqlite3_column_type(cursor,6) != SQLITE_NULL
+                let updated = Date(timeIntervalSince1970:sqlite3_column_double(cursor,4))
+                let recency = Date(timeIntervalSince1970:sqlite3_column_double(cursor,5))
+                var since:Date?
+                if sqlite3_column_type(cursor,6) != SQLITE_NULL {
+                    since=Date(timeIntervalSince1970:sqlite3_column_double(cursor,6))
+                } else if sqlite3_column_int(cursor,7)==1,let run=sshRuns[id],
+                          run.visible(at:now,launch:desktopLaunch,updated:updated) {
+                    since=run.started
+                }
+                let live = since != nil
                 let marker = marks.marker(thread:id,host:host)
                 guard expanded || live || marker == .unread else { continue }
                 let project = clean((field(3) as NSString).lastPathComponent)
-                let updated = Date(timeIntervalSince1970:sqlite3_column_double(cursor,4))
-                let recency = Date(timeIntervalSince1970:sqlite3_column_double(cursor,5))
-                let since = live ? Date(timeIntervalSince1970:sqlite3_column_double(cursor,6)) : nil
                 items.append(Session(id:id,name:clean(field(2)),project:project.isEmpty ? "SSH" : project,
                     started:since,updated:updated,action:SessionAction(label:tr("远端运行中","Running remotely")),
                     status:live ? .running : .indexedSSH,hostID:host,recentAt:max(since ?? recency,recency),readMarker:marker))

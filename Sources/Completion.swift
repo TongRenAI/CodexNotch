@@ -5,6 +5,7 @@ import Darwin
 struct TurnKey: Hashable {
     let thread: UUID
     let turn: UUID
+    init(thread:UUID,turn:UUID) {self.thread=thread;self.turn=turn}
     init?(_ conversation: String, _ id: String) {
         guard let a = UUID(uuidString: conversation), let b = UUID(uuidString: id) else { return nil }
         thread = a
@@ -15,12 +16,14 @@ struct TurnKey: Hashable {
 struct FinishEvent {
     let key: TurnKey
     let date: Date
-    enum Kind { case local, desktop, interrupt }
+    // A follow-up is a candidate only. It is never a terminal badge event.
+    enum Kind { case local, desktop, followUp, interrupt }
     let kind: Kind
 }
 
 /// Local completion is authoritative only when there is an actual final answer.
-/// An SSH turn needs a desktop completion notice AND a user chat in the Mac's index.
+/// An SSH turn needs a unique user chat in the Mac's index. When desktop
+/// notifications are off, also require the matching recent host snapshot.
 extension SessionStore {
     func completedReplies(after cutoff: Date) -> [FinishEvent] {
         guard (try? prepare()) != nil, let db else { return [] }
@@ -54,11 +57,30 @@ extension SessionStore {
     }
 
     func confirmedSSHChat(_ id: UUID) -> Bool {
+        matchesSSHChat(id,window:nil)
+    }
+
+    func confirmedSSHReply(_ id: UUID, progress: Date, signal: Date) -> Bool {
+        matchesSSHChat(id,window:(progress,signal))
+    }
+
+    private func matchesSSHChat(_ id: UUID, window: (progress: Date, signal: Date)?) -> Bool {
         let url = home.appendingPathComponent("sqlite/codex.db")
         var handle: OpaquePointer?
         var cursor: OpaquePointer?
         defer { sqlite3_finalize(cursor); if let handle { sqlite3_close_v2(handle) } }
         let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX
+        // SSH timestamps are in whole seconds. Cross-check that an inactive
+        // snapshot superseded the last progress, is close to the follow-up
+        // and does not belong to a newer input. Missing schema fails closed.
+        let checkSnapshot = """
+          AND typeof(c.source_updated_at) IN ('integer','real')
+          AND typeof(c.source_recency_at) IN ('integer','real')
+          AND c.source_updated_at > ?2 AND c.source_updated_at BETWEEN ?3 AND ?4
+          AND c.source_recency_at > 0 AND c.source_recency_at <= ?2 + 1
+          AND c.source_recency_at <= c.source_updated_at
+          AND NOT EXISTS (SELECT 1 FROM active_chat_turns a WHERE a.thread_id=c.thread_id)
+        """
         let sql = """
         SELECT 1 FROM local_thread_catalog c JOIN local_thread_catalog_hosts h ON h.host_id=c.host_id
         WHERE c.thread_id=?1 AND h.host_kind='ssh' AND c.missing_candidate=0
@@ -66,6 +88,7 @@ extension SessionStore {
           AND c.thread_source IN ('user','realtime_voice')
           AND NOT EXISTS (SELECT 1 FROM local_thread_catalog other
                          WHERE other.thread_id=c.thread_id AND other.host_id<>c.host_id)
+        \(window == nil ? "" : checkSnapshot)
         """
         guard sqlite3_open_v2(url.absoluteString + "?mode=ro",&handle,flags,nil) == SQLITE_OK,
               sqlite3_db_readonly(handle,"main") == 1,
@@ -73,12 +96,17 @@ extension SessionStore {
               sqlite3_prepare_v2(handle,sql,-1,&cursor,nil) == SQLITE_OK else { return false }
         sqlite3_busy_timeout(handle,80)
         sqlite3_bind_text(cursor,1,id.uuidString.lowercased(),-1,unsafeBitCast(-1,to:sqlite3_destructor_type.self))
+        if let window {
+            sqlite3_bind_double(cursor,2,window.progress.timeIntervalSince1970)
+            sqlite3_bind_double(cursor,3,window.signal.timeIntervalSince1970-30)
+            sqlite3_bind_double(cursor,4,window.signal.timeIntervalSince1970+1)
+        }
         return sqlite3_step(cursor) == SQLITE_ROW
     }
 }
 
-/// Read deltas from the main desktop process and its sibling host manager.
-/// Nothing is sent or persisted. Ignore all lines except the two exact metadata records.
+/// Read bounded deltas from the main desktop process and its sibling host
+/// manager. Each consumer has an independent cursor. No log text is retained.
 final class DesktopNotices {
     private let root: URL
     private let utc: DateFormatter = {
@@ -95,6 +123,12 @@ final class DesktopNotices {
     }()
     private let completed = " info [electron-message-handler] [desktop-notifications] received turn-complete "
     private let stopped = " info [host-app-server-manager] Sending turn interrupt "
+    private let response = " info [AppServerConnection] response_routed "
+    private let progress = " info [host-app-server-manager] Reasoning summary item completed "
+    private let followUp = " info [cumberbatch] cumberbatch_safety_decision "
+    func isTerminal(_ body:Data)->Bool {
+        body.starts(with:completed.utf8) || body.starts(with:stopped.utf8)
+    }
     private var positions = [ino_t: Int64]()
     private var files = [URL]()
     private var nextScan = Date.distantPast
@@ -107,6 +141,56 @@ final class DesktopNotices {
         files.removeAll()
         initial = true
         nextScan = .distantPast
+    }
+
+    /// The two readers share the same strict start/progress parser, never
+    /// their cursors. A start has no turn ID and invalidates older progress.
+    struct Activity {
+        let thread: UUID
+        let turn: UUID?
+        let date: Date
+    }
+    func activity(_ data: Data) -> Activity? {
+        let body = data.dropFirst(24)
+        let start = body.starts(with:response.utf8)
+        guard start || body.starts(with:progress.utf8) else { return nil }
+        let fields = body.dropFirst(start ? response.utf8.count : progress.utf8.count).split(separator:32)
+        func field(_ key:String) -> String? {
+            let matches = fields.filter { $0.starts(with:key.utf8) }
+            guard matches.count == 1 else { return nil }
+            return String(decoding:matches[0].dropFirst(key.utf8.count),as:UTF8.self)
+        }
+        if start {
+            guard field("method=") == "turn/start", field("errorCode=") == "null",
+                  field("hadPending=") == "true" else { return nil }
+        }
+        guard let raw = field(start ? "conversationId=" : "threadId="),
+              let thread = UUID(uuidString:raw),
+              let date = iso.date(from:String(decoding:data.prefix(24),as:UTF8.self)) else { return nil }
+        if start { return Activity(thread:thread,turn:nil,date:date) }
+        guard let rawTurn = field("turnId="), let turn = UUID(uuidString:rawTurn) else { return nil }
+        return Activity(thread:thread,turn:turn,date:date)
+    }
+
+    /// The desktop can prepare a suggested follow-up after a turn even if
+    /// turn notifications are disabled. It can also catch up on old turns
+    /// and run after an interruption. Never treat this alone as success.
+    private func followUpCandidate(_ data: Data) -> FinishEvent? {
+        let body = data.dropFirst(24)
+        guard body.starts(with:followUp.utf8) else { return nil }
+        let fields = body.dropFirst(followUp.utf8.count).split(separator:32)
+        func identifier(_ prefix:String) -> UUID? {
+            let matches = fields.filter { $0.starts(with:prefix.utf8) }
+            guard matches.count == 1 else { return nil }
+            return UUID(uuidString:String(decoding:matches[0].dropFirst(prefix.utf8.count),as:UTF8.self))
+        }
+        // Only recognize the observed metadata shape. The suggestion's own
+        // display setting is unrelated to the success of the user's turn.
+        guard fields.count == 3,
+              fields.contains(where: { $0.elementsEqual("suppressed=false".utf8) || $0.elementsEqual("suppressed=true".utf8) }),
+              let thread = identifier("sourceThreadId="), let turn = identifier("sourceTurnId="),
+              let date = iso.date(from:String(decoding:data.prefix(24),as:UTF8.self)) else { return nil }
+        return FinishEvent(key:TurnKey(thread:thread,turn:turn),date:date,kind:.followUp)
     }
 
     func parse(_ line: String) -> FinishEvent? {
@@ -147,27 +231,28 @@ final class DesktopNotices {
         nextScan = now.addingTimeInterval(files.isEmpty ? 2 : 5)
     }
 
-    func poll(now: Date, pid: pid_t, launch: Date?) -> [FinishEvent] {
+    func scan(now:Date,pid:pid_t,launch:Date?,prime:Bool,consume:(Data)->Void) {
         if now >= nextScan { discover(now:now,pid:pid,launch:launch) }
-        var events = [FinishEvent]()
         var alive = Set<ino_t>()
         for url in files {
             var info = stat()
-            guard lstat(url.path,&info) == 0, info.st_mode & S_IFMT == S_IFREG else { continue }
+            guard lstat(url.path,&info) == 0, info.st_mode & S_IFMT == S_IFREG,info.st_uid==getuid() else { continue }
             alive.insert(info.st_ino)
             let size = info.st_size
-            if initial { positions[info.st_ino] = size; continue }
+            if initial && !prime { positions[info.st_ino] = size; continue }
+            let limit:Int64 = prime && positions[info.st_ino] == nil ? 2*1024*1024:262144
             let offset = positions[info.st_ino] ?? 0
             if offset == size { continue }
             var from = offset > size ? 0 : offset
-            let clipped = size - from > 262144
-            if clipped { from = size - 262144 }
+            let clipped = size - from > limit
+            if clipped { from = size - limit }
             let fd = open(url.path,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC)
             guard fd >= 0 else { continue }
             let reader = FileHandle(fileDescriptor:fd,closeOnDealloc:true)
             defer { try? reader.close() }
             var real = stat()
-            guard fstat(fd,&real) == 0, real.st_ino == info.st_ino, real.st_mode & S_IFMT == S_IFREG,
+            guard fstat(fd,&real) == 0, real.st_ino == info.st_ino, real.st_dev==info.st_dev,
+                  real.st_uid==getuid(),real.st_mode & S_IFMT == S_IFREG,
                   (try? reader.seek(toOffset:UInt64(from))) != nil,
                   let data = try? reader.read(upToCount:Int(size-from)) else { continue }
             guard let last = data.lastIndex(of:10) else {
@@ -175,15 +260,26 @@ final class DesktopNotices {
                 continue
             }
             positions[info.st_ino] = from + Int64(last+1)
-            if data.range(of:Data(completed.utf8)) == nil && data.range(of:Data(stopped.utf8)) == nil { continue }
             let start = clipped ? (data.firstIndex(of:10) ?? last)+1 : 0
             guard start < last else { continue }
-            for line in data[start..<last].split(separator:10) where line.count < 2048 {
-                if let event = parse(String(decoding:line,as:UTF8.self)) { events.append(event) }
-            }
+            consume(data[start..<last])
         }
         positions = positions.filter { alive.contains($0.key) }
         initial = false
+    }
+
+    func poll(now: Date, pid: pid_t, launch: Date?, observe: ((Activity)->Void)? = nil) -> [FinishEvent] {
+        var events = [FinishEvent]()
+        scan(now:now,pid:pid,launch:launch,prime:false) { data in
+            for line in data.split(separator:10) where (96..<2048).contains(line.count) {
+                if isTerminal(line.dropFirst(24)) {
+                    if let event = parse(String(decoding:line,as:UTF8.self)) { events.append(event) }
+                } else if let observe {
+                    if let mark = activity(line) { observe(mark) }
+                    else if let signal = followUpCandidate(line) { events.append(signal) }
+                }
+            }
+        }
         return events
     }
 }
@@ -193,39 +289,53 @@ final class DesktopNotices {
 final class CompletionMonitor {
     private let notices: DesktopNotices
     private var process: pid_t?
+    private var launched: Date?
     private var baseline = Date.distantFuture
     private var lastPoll = Date.distantPast
     private var seen = [TurnKey:Date]()
-    private var candidates = [TurnKey:Date]()
+    private var candidates = [TurnKey:FinishEvent]()
+    private var latest = [UUID:DesktopNotices.Activity]()
+    private static let progressWindow: TimeInterval = 120
     private var lastFire = Date.distantPast
     static let coalescing: TimeInterval = 20
     init(notices: DesktopNotices = DesktopNotices()) { self.notices = notices }
     func reset() {
         process = nil
+        launched = nil
         baseline = .distantFuture
         candidates.removeAll()
+        latest.removeAll()
         notices.reset()
     }
     func poll(store: SessionStore, now: Date, pid: pid_t, launch: Date?) -> Bool {
         let gap = now.timeIntervalSince(lastPoll)
         lastPoll = now
         if gap < 0 { lastFire = .distantPast }
-        if pid != process || gap < 0 || gap > 15 {
+        if pid != process || launched != launch || gap < 0 || gap > 15 {
             reset()
             process = pid
+            launched = launch
             baseline = now
             _ = notices.poll(now:now,pid:pid,launch:launch)
             return false
         }
         let since = max(baseline,now.addingTimeInterval(-15))
-        var events = notices.poll(now:now,pid:pid,launch:launch)
+        let oldest = max(baseline,now.addingTimeInterval(-Self.progressWindow))
+        latest = latest.filter { $0.value.date > oldest }
+        var events = notices.poll(now:now,pid:pid,launch:launch) { [self] mark in
+            guard mark.date > oldest, mark.date <= now.addingTimeInterval(1),
+                  mark.date > (latest[mark.thread]?.date ?? .distantPast) else { return }
+            latest[mark.thread] = mark
+        }
         events.append(contentsOf:store.completedReplies(after:since))
-        return accept(events,now:now,after:since,isSSH:store.confirmedSSHChat)
+        return accept(events,now:now,after:since,isSSH:store.confirmedSSHChat,
+                      corroborate:store.confirmedSSHReply)
     }
 
-    func accept(_ events: [FinishEvent], now: Date, after cutoff: Date, isSSH: (UUID)->Bool) -> Bool {
+    func accept(_ events: [FinishEvent], now: Date, after cutoff: Date, isSSH: (UUID)->Bool,
+                corroborate: (UUID,Date,Date)->Bool = { _,_,_ in false }) -> Bool {
         seen = seen.filter { now.timeIntervalSince($0.value) < 600 }
-        candidates = candidates.filter { $0.value > cutoff }
+        candidates = candidates.filter { $0.value.date > cutoff }
         var ready = false
         // Interrupts can come from another file, in either read order.
         for e in events where e.kind == .interrupt && e.date <= now.addingTimeInterval(1) {
@@ -238,16 +348,21 @@ final class CompletionMonitor {
                 candidates[e.key] = nil
                 seen[e.key] = now
                 ready = ready || e.date >= lastFire.addingTimeInterval(Self.coalescing)
-            } else if candidates[e.key] == nil {
-                candidates[e.key] = e.date
+            } else if candidates[e.key] == nil || (e.kind == .desktop && candidates[e.key]?.kind == .followUp) {
+                // An explicit notification always takes precedence, regardless of file order.
+                candidates[e.key] = e
             }
         }
-        for (key,date) in candidates where now.timeIntervalSince(date) >= 0.65 {
-            if isSSH(key.thread) {
-                seen[key] = now
-                candidates[key] = nil
-                ready = ready || date >= lastFire.addingTimeInterval(Self.coalescing)
+        for (key,event) in candidates where now.timeIntervalSince(event.date) >= 0.65 {
+            if event.kind == .followUp {
+                guard let mark = latest[key.thread], mark.turn == key.turn, mark.date < event.date,
+                      corroborate(key.thread,mark.date,event.date) else { continue }
+            } else {
+                guard isSSH(key.thread) else { continue }
             }
+            seen[key] = now
+            candidates[key] = nil
+            ready = ready || event.date >= lastFire.addingTimeInterval(Self.coalescing)
         }
         if ready { lastFire = now }
         return ready

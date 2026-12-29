@@ -4,6 +4,9 @@ export NOTCH_FIXTURE_LANGUAGE=zh-Hans
 cd "$(dirname "$0")"
 work="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/CodexNotchTests.XXXXXXXX")"
 trap '/bin/rm -rf -- "$work"' EXIT
+/usr/bin/xcrun swiftc -swift-version 5 -module-cache-path "${SWIFT_MODULECACHE_PATH:-$work/cache}" \
+    Sources/Recovery.swift Tests/RecoveryTests.swift -o "$work/recovery"
+"$work/recovery"
 /usr/bin/xcrun swiftc -D NOTCH_FIXTURES -module-cache-path "${SWIFT_MODULECACHE_PATH:-$work/cache}" \
     Sources/{Language,Models,SessionStore,Waiting,SidebarReadState,QuotaClient,QuotaSnapshot,Geometry}.swift Tests/ModelTests.swift -lsqlite3 -o "$work/check"
 "$work/check"

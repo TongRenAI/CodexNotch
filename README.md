@@ -21,16 +21,24 @@ See how much of your weekly Codex limit is left and which threads need you, with
 Codex Notch follows your Mac’s preferred language. It uses Simplified Chinese for Chinese settings and English for all other languages. Reopen the app after changing the language.
 
 1. Start the Codex desktop app and sign in. Codex Notch looks for the local desktop process (`com.openai.codex`) and a compatible Codex CLI. It quits if the desktop app isn’t running.
-2. On **Apple silicon with macOS 13 or later**, download `CodexNotch-1.13.9-macOS-arm64.zip` from [Releases](https://github.com/TongRenAI/CodexNotch/releases), unzip it and move `CodexNotch.app` to your Applications folder.
+2. On **Apple silicon with macOS 13 or later**, download `CodexNotch-1.14.0-macOS-arm64.zip` from [Releases](https://github.com/TongRenAI/CodexNotch/releases), unzip it and move `CodexNotch.app` to your Applications folder.
 3. Open Codex Notch. Click the **left number** for usage, alerts and effects. Click the **right number** for recent threads. On a display without a camera cutout, look just below the menu bar.
 
 The download uses an ad hoc signature and has not been notarized by Apple. macOS may block it on first launch. Verify the download and follow [Apple’s guidance](https://support.apple.com/en-us/102445) if you trust the source. You can also build locally.
 
 ```sh
-shasum -a 256 ~/Downloads/CodexNotch-1.13.9-macOS-arm64.zip
+shasum -a 256 ~/Downloads/CodexNotch-1.14.0-macOS-arm64.zip
 ```
 
-The SHA-256 for the 1.13.9 app archive is `fec2a3b49668e62b62f6e5eec4a2940550378dacc64545e4dec5534c03322d12`.
+The SHA-256 for the 1.14.0 app archive is `261385329ad83a61e0462cb2e44a18b4d8ae423a2ae09a558fa3e257c04079ae`.
+
+## Recovery and quitting
+
+If the notch disappears while the same Codex desktop session is still running, a small helper reopens it in the background. This also covers an unexpected exit that macOS reports as successful. The helper waits for the app to exit without polling. It reads no chats and adds no login item.
+
+- **To keep the notch closed**, click **Quit** in its panel. It stays closed for this desktop session, even if the automatic launch rule fires again. Open the app by hand to bring it back sooner.
+- **Quitting Codex** closes the notch and its helper. If you enabled the optional launch rule, the notch returns the next time you start Codex.
+- **Repeated exits** trigger delays of 1, 3 and 8 seconds. After three attempts in 60 seconds, the helper stops retrying. Reopen the app manually to reset the limit.
 
 ## Read the indicators
 
@@ -145,6 +153,8 @@ open ./CodexNotch.app
 ```
 
 Run `./test.sh` for offline checks with synthetic records. In a logged-in macOS GUI session, `./preview.sh` exercises controls and `./screenshots.sh` renders both languages. Use `./verify-indicators.sh` and `./verify-fireworks.sh` for animation checks. The latter plays effects on connected displays.
+
+To test recovery, run `python3 -B Tests/VerifyRecovery.py` from a logged-in Mac desktop. It creates two temporary test apps and a disposable user LaunchAgent, tests both launch modes, then removes the fixtures. It does not quit your desktop app or your installed notch.
 
 <details>
 <summary>Optional launch alongside Codex</summary>

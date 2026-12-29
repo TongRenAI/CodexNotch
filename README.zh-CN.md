@@ -17,16 +17,24 @@
 刘海跟随 Mac 的首选语言。中文环境显示简体中文，其他语言环境显示英文。切换语言后请重新打开刘海。
 
 1. 先打开 Codex 桌面端并登录。刘海依赖本机的桌面进程（`com.openai.codex`）和兼容的 Codex 命令行客户端。桌面端未运行时，刘海会自动退出。
-2. 在搭载 **Apple 芯片、运行 macOS 13 或更高版本**的 Mac 上，从[发布页](https://github.com/TongRenAI/CodexNotch/releases)下载 `CodexNotch-1.13.9-macOS-arm64.zip`，解压并把 `CodexNotch.app` 移到“应用程序”文件夹。
+2. 在搭载 **Apple 芯片、运行 macOS 13 或更高版本**的 Mac 上，从[发布页](https://github.com/TongRenAI/CodexNotch/releases)下载 `CodexNotch-1.14.0-macOS-arm64.zip`，解压并把 `CodexNotch.app` 移到“应用程序”文件夹。
 3. 打开 Codex 刘海。点**左侧数字**看额度、提醒和特效，点**右侧数字**看最近会话。没有刘海的屏幕会在菜单栏下方居中显示。
 
 安装包使用本地临时签名，尚未经过 Apple 公证。首次打开时，macOS 可能会拦截。请先核对文件，确认来源可信后再参考 [Apple 的安全打开说明](https://support.apple.com/zh-cn/102445)，也可以自行编译。
 
 ```sh
-shasum -a 256 ~/Downloads/CodexNotch-1.13.9-macOS-arm64.zip
+shasum -a 256 ~/Downloads/CodexNotch-1.14.0-macOS-arm64.zip
 ```
 
-1.13.9 版安装包的 SHA-256 为 `fec2a3b49668e62b62f6e5eec4a2940550378dacc64545e4dec5534c03322d12`。
+1.14.0 版安装包的 SHA-256 为 `261385329ad83a61e0462cb2e44a18b4d8ae423a2ae09a558fa3e257c04079ae`。
+
+## 意外退出与主动关闭
+
+如果刘海意外退出，而同一次启动的 Codex 桌面端还在运行，小助手会在后台重新打开刘海。即使 macOS 把这次退出记为正常退出，也能触发恢复。小助手只等待刘海退出，不轮询、不读聊天，也不新增登录启动项。
+
+- **想让刘海保持关闭**，点面板里的「退出」。本次 Codex 运行期间，即使再次触发跟随启动规则，刘海也不会重开。想提前恢复，可以手动打开刘海。
+- **完全退出 Codex**，刘海和小助手都会退出。启用了跟随启动的话，下次打开 Codex 时刘海会再次出现。
+- **连续意外退出**时，依次等待 1、3、8 秒再尝试恢复。60 秒内最多尝试三次，避免循环重启。手动重新打开刘海可以重置限制。
 
 ## 看懂两侧提示
 
@@ -142,6 +150,8 @@ open ./CodexNotch.app
 ```
 
 `./test.sh` 使用模拟数据离线测试。在已登录的图形桌面运行 `./preview.sh` 可测试面板交互，`./screenshots.sh` 生成中英文图片。运行 `./verify-indicators.sh` 检查指示灯，`./verify-fireworks.sh` 验证特效。后者会在已连接的显示器上播放动画。
+
+若要验证异常恢复，在已登录的 Mac 桌面运行 `python3 -B Tests/VerifyRecovery.py`。它会创建两个临时测试应用和一条临时启动规则，验证跟随启动与手动启动，再清理测试环境。测试不会退出真实 Codex 或已安装的刘海。
 
 <details>
 <summary>可选设置，跟随 Codex 启动</summary>

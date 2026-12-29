@@ -21,8 +21,13 @@ else
 fi
 /usr/bin/xcrun swiftc -O -swift-version 5 -module-cache-path "$cache" -target "$(uname -m)-apple-macosx13.0" \
     -file-prefix-map "$PWD=." -debug-prefix-map "$PWD=." Sources/*.swift -o "$app/Contents/MacOS/CodexNotch" -lsqlite3
+/bin/mkdir -p "$app/Contents/Helpers"
+helper="$app/Contents/Helpers/NotchRecovery"
+/usr/bin/xcrun swiftc -O -swift-version 5 -module-cache-path "$cache" -target "$(uname -m)-apple-macosx13.0" \
+    -file-prefix-map "$PWD=." -debug-prefix-map "$PWD=." Sources/Recovery.swift Tools/RecoveryHelper.swift -o "$helper"
+/usr/bin/codesign --force --sign - --timestamp=none "$helper"
 /usr/bin/codesign --force --sign - --timestamp=none "$app"
-/usr/bin/codesign --verify --strict "$app"
+/usr/bin/codesign --verify --deep --strict "$app"
 if [[ -e "$out" ]]; then
   if [[ "$(/usr/bin/plutil -extract CFBundleIdentifier raw "$out/Contents/Info.plist")" != io.github.codexnotch.app ]]; then
     echo 'Build stopped. The output path belongs to a different app.' >&2

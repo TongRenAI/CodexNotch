@@ -77,7 +77,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var view: IslandView!
     private var panel: IslandPanel!
     private let verify = CommandLine.arguments.contains("--verify")
-    private let automatic = CommandLine.arguments.contains("--follow-codex")
+    private let followsJob = CommandLine.arguments.contains("--follow-codex")
+    private var automatic: Bool { followsJob || CommandLine.arguments.contains("--recover-codex") }
     private let lifetime = HostLifetime()
     private(set) var verified = false
 
@@ -90,7 +91,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
         if !verify {
-            let attached = lifetime.attach(automatic:automatic) { NSApp.terminate(nil) }
+            let attached = lifetime.attach(automatic:automatic, followsJob:followsJob) { NSApp.terminate(nil) }
             guard attached else {
                 NSApp.terminate(nil)
                 return

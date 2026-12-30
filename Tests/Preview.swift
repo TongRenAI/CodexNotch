@@ -146,14 +146,15 @@ struct Gallery {
         v.left.invoke = { log.append("L") }
         v.right.invoke = { log.append("R") }
         v.fold.invoke = { log.append("fold") }
+        v.visibilityButton.invoke = { log.append("visibility") }
         v.refresh.invoke = { log.append("refresh") }
         v.clear.invoke = { log.append("avoid") }
         v.quit.invoke = { log.append("quit") }
         v.openThread = { log.append($0.id) }
-        for target in [v.left,v.right,v.fold,v.refresh,v.clear,v.quit] as [TouchTarget] {
+        for target in [v.left,v.right,v.fold,v.visibilityButton,v.refresh,v.clear,v.quit] as [TouchTarget] {
             click(target,in:window)
         }
-        precondition(log == ["L","R","fold","refresh","avoid","quit"])
+        precondition(log == ["L","R","fold","visibility","refresh","avoid","quit"])
         let entries = state.activity.sessions
         precondition(entries.count==136 && state.activity.counter=="11")
         precondition(scroll.contentSize.height==Placement.rowHeight*10 && feed.shownRange=="1–10 / 136")
@@ -213,7 +214,7 @@ struct Gallery {
         v.render(fixture(fresh),at:p,expanded:true)
         precondition(scroll.contentView.bounds.minY==y-Placement.rowHeight && feed.rows[12]!.entry.id==anchor,"fractional scroll anchor")
         v.render(state,at:p,expanded:false)
-        precondition(feed.isHidden && feed.rows.isEmpty && feed.shownRange.isEmpty)
+        precondition(feed.isHidden && feed.rows.isEmpty && feed.shownRange.isEmpty && v.visibilityButton.isHidden)
         v.render(state,at:p,expanded:true)
         precondition(!feed.isHidden && feed.shownRange=="1–10 / 136","opens to latest")
         v.render(fixture([entries[1],entries[7]]),at:p,expanded:true)
@@ -544,14 +545,17 @@ struct Gallery {
         try save("reminders")
         var clicks = 0
         for control in [v.reminders.cards,v.reminders.news,v.reminders.cardToggle,v.reminders.newsToggle,
-                        v.reminders.autoToggle,v.reminders.preview,v.motion] as [TouchTarget] {
+                        v.reminders.autoToggle,v.reminders.preview,v.motion,v.visibilityButton] as [TouchTarget] {
             control.invoke = { clicks += 1 }
             click(control,in:window)
         }
-        precondition(clicks == 7)
+        precondition(clicks == 8)
         let shelf = v.reminders.shelf
         precondition(v.reminders.effects.count==11 && shelf.maximum>0 && shelf.offset==0)
-        precondition(v.motion.on && !v.motion.isHidden && v.motion.frame.maxX<v.refresh.frame.minX)
+        precondition(v.motion.on && !v.motion.isHidden && v.motion.frame.maxX<v.visibilityButton.frame.minX)
+        let buttonFrame = v.visibilityButton.frame
+        precondition(!v.visibilityButton.isHidden && buttonFrame.maxX<v.refresh.frame.minX)
+        precondition(buttonFrame.midY==v.refresh.frame.midY && v.visibilityButton.accessibilityRole() == .menuButton)
         precondition(v.motion.frame.midY==v.refresh.frame.midY)
         v.motion.invoke = {
             v.preferences.indicators.toggle()
@@ -693,16 +697,17 @@ struct Gallery {
         precondition(v.reminders.cards.accessibilityLabel()!.contains("等待") && v.left.attention == nil)
         click(v.right,in:window)
         precondition(page == .sessions && v.motion.isHidden && v.reminders.isHidden && v.recent.rows.count==2)
+        precondition(!v.visibilityButton.isHidden && v.visibilityButton.frame == buttonFrame)
         click(v.left,in:window)
         precondition(page == .reminders && v.recent.rows.isEmpty)
         click(v.left,in:window)
-        precondition(page == .folded && v.motion.isHidden && v.reminders.isHidden)
+        precondition(page == .folded && v.motion.isHidden && v.reminders.isHidden && v.visibilityButton.isHidden)
         click(v.right,in:window)
         click(v.right,in:window)
         precondition(page == .folded)
         checkFrames(v)
         window.close()
-        print("PASS independent left/right, switch, collapse, 7 targets, 11 scenes in one row, swipes, dragging, hide/restore, shuffle, toggles and unavailable cards")
+        print("PASS independent left/right, hide menu in both headers, collapse, 8 targets, 11 scenes, swipes, dragging, hide/restore, shuffle, toggles and unavailable cards")
     }
 
     /// Public timestamp and synthetic quota. No live feed or real notifications.

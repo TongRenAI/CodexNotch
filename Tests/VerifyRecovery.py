@@ -127,11 +127,15 @@ def exercise(root):
         host_pid = wait_for(lambda: events("desktop") & live().keys(), "mock desktop ready").pop()
         (root / "Last Version").write_text("mock")
         pid = current("follow")
+        assert pid in events("visible")
+        (root / ("request.%s" % pid)).write_text("hide")
+        wait_for(lambda: pid in events("concealed"), "hide for this desktop instance")
         for action, delay in [("zero", 1), ("kill", 3), ("error", 8)]:
             before = events("follow")
             start = time.monotonic()
             request(pid, action)
             pid = current("follow", before, delay + 6)
+            assert pid in events("hidden"), "recovery exposed a hidden UI"
             assert time.monotonic() - start >= delay - 0.1
             assert len(events("follow") - before) == 1
         request(pid, "zero")
@@ -139,6 +143,8 @@ def exercise(root):
         log("PASS fourth unexpected exit suspended")
         pid = launch(notch)
         assert current("manual") == pid
+        assert pid in events("visible"), "explicit launch did not reveal the hidden UI"
+        log("PASS hidden through recovery, visible after explicit launch")
         request(pid, "zero")
         pid = current("recovered")
         request(pid, "quit")

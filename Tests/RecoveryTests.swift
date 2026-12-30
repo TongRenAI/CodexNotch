@@ -37,6 +37,14 @@ struct RecoveryTests {
         prefs.set(a, forKey: P.dismissedKey)
         expect(P.accepts(b, automatic: true, defaults: prefs), "new desktop launches normally")
         expect(prefs.string(forKey: P.dismissedKey) == nil, "stale dismissal removed")
+        prefs.set(a, forKey: P.hiddenKey)
+        expect(P.accepts(a, automatic: true, defaults: prefs) && delay(170) == 1, "hidden UI is still recoverable")
+        expect(prefs.string(forKey: P.hiddenKey) == a, "recovery keeps the notch hidden for that host")
+        expect(P.accepts(a, automatic: false, defaults: prefs) && prefs.string(forKey:P.hiddenKey) == nil,
+               "opening in Finder reveals the notch")
+        prefs.set(a, forKey:P.hiddenKey)
+        expect(P.accepts(b, automatic: true, defaults: prefs) && prefs.string(forKey:P.hiddenKey) == nil,
+               "a new host does not inherit a previous hide")
         print("Recovery checks passed: \(count)")
     }
 }

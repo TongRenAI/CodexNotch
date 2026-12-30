@@ -39,12 +39,17 @@ final class RecoveryProbe: NSObject, NSApplicationDelegate {
                 NSApp.terminate(nil)
             }
             guard ok else { report("ignored"); NSApp.terminate(nil); return }
+            report(link.hiddenForHost ? "hidden" : "visible")
             report(follow ? "follow" : restore ? "recovered" : "manual")
         }
         let input = root.appendingPathComponent("request.\(pid)")
         _ = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [self] _ in
             guard let action = try? String(contentsOf: input, encoding: .utf8) else { return }
             switch action {
+            case "hide":
+                try? FileManager.default.removeItem(at:input)
+                lifetime?.hiddenForHost = true
+                if lifetime?.hiddenForHost == true { report("concealed") }
             case "quit": lifetime?.dismiss(); NSApp.terminate(nil)
             case "zero": NSApp.terminate(nil)
             case "error": _exit(23)

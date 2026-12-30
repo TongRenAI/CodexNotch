@@ -65,7 +65,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var animateIndicators = !UserDefaults.standard.bool(forKey:"v18.disableIndicatorMotion")
     private var canAnimate:Bool { animateIndicators && !fireworks.reduced && !idle && !avoiding }
     private var hintCounter = 0
-    private var avoiding = false
+    private var briefHideTimer: Timer?
+    private var restoreItem: NSStatusItem?
+    private var avoiding: Bool { briefHideTimer != nil || restoreItem != nil }
     private var idle = false
     private var reading = false
     private var lastGood = Date.distantPast
@@ -125,6 +127,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             NSApp.terminate(nil)
         }
         view.quit.invoke = panel.quitTool
+        view.visibilityButton.invoke = { [weak self] in
+            guard let self else { return }
+            self.present(self.makeVisibilityMenu(),from:self.view.visibilityButton)
+        }
+        lifetime.onReplacement = { [weak self] in self?.restoreNotch() }
         view.fold.invoke = { [weak self] in self?.expand(false) }
         configureReminders()
         view.refresh.invoke = { [weak self] in
@@ -155,6 +162,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
                       NSWorkspace.sessionDidBecomeActiveNotification] {
             workspace.addObserver(self,selector:#selector(resume),name:event,object:nil)
         }
+        if lifetime.hiddenForHost { hideNotch() }
         reposition()
         tick()
         let t = Timer(timeInterval:1,repeats:true) { [weak self] _ in self?.tick() }
@@ -168,7 +176,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard panel != nil else { return false }
-        avoiding = false
+        if avoiding { restoreNotch(); return false }
         reposition()
         show(lastPage)
         return false
@@ -239,6 +247,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menuOpen = false
         if didExpand { panel.makeKey() }
     }
+    private func makeVisibilityMenu() -> NSMenu {
+        let menu = NSMenu(title:view.visibilityButton.label)
+        func add(_ title:String, _ detail:String, _ symbol:String, _ action:Selector, key:String = "") {
+            let item = menu.addItem(withTitle:title,action:action,keyEquivalent:key)
+            item.target = self
+            item.image = NSImage(systemSymbolName:symbol,accessibilityDescription:nil)
+            item.toolTip = detail
+            if #available(macOS 14.4, *) { item.subtitle = detail }
+        }
+        add(tr("隐藏刘海","Hide notch"),tr("点菜单栏的眼睛恢复","Click the eye in the menu bar to restore"),
+            "eye.slash",#selector(hideNotch))
+        menu.addItem(.separator())
+        add(tr("退出 Codex 刘海","Quit Codex Notch"),tr("不影响 Codex 和正在运行的任务","Codex and your tasks keep running"),
+            "power",#selector(quitFromMenu),key:"q")
+        return menu
+    }
+    @objc private func quitFromMenu() { panel.quitTool?() }
     private func makeQuestionMenu(_ choices:[QuestionChoice])->NSMenu {
         let menu=NSMenu(title:tr("提问提醒","Question reminders"))
         for (index,choice) in choices.enumerated() {
@@ -350,17 +375,57 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
     }
-    private func avoid() {
-        guard !avoiding else { return }
-        expand(false)
-        avoiding = true
+    private func concealPanel() {
         suspendIndicators()
         fireworks.stop()
         panel.orderOut(nil)
-        DispatchQueue.main.asyncAfter(deadline:.now()+10) { [weak self] in
-            self?.avoiding = false
-            self?.reposition()
+    }
+    private func avoid() {
+        guard !avoiding else { return }
+        expand(false)
+        briefHideTimer = Timer.scheduledTimer(withTimeInterval:10,repeats:false) { [weak self] _ in
+            self?.restoreNotch()
         }
+        concealPanel()
+    }
+    @objc private func hideNotch() {
+        guard !avoiding else { return }
+        let bar = NSStatusBar.system
+        let item = bar.statusItem(withLength:NSStatusItem.squareLength)
+        let label = tr("显示 Codex 刘海","Show Codex Notch")
+        guard let button = item.button, let image = NSImage(systemSymbolName:"eye",accessibilityDescription:label) else {
+            bar.removeStatusItem(item)
+            lifetime.hiddenForHost = false
+            flash(tr("无法添加菜单栏图标","Menu bar icon unavailable"))
+            return
+        }
+        image.isTemplate = true
+        button.image = image
+        button.setAccessibilityLabel(label)
+        button.toolTip = label
+        button.target = self
+        button.action = #selector(restoreNotch)
+        expand(false)
+        restoreItem = item
+        lifetime.hiddenForHost = true
+        concealPanel()
+    }
+    private func clearHideControls() {
+        briefHideTimer?.invalidate()
+        briefHideTimer = nil
+        if let item = restoreItem {
+            NSStatusBar.system.removeStatusItem(item)
+            restoreItem = nil
+        }
+    }
+    @objc private func restoreNotch() {
+        guard avoiding else { return }
+        clearHideControls()
+        lifetime.hiddenForHost = false
+        // Reveal only the two indicators. Never pop open a list of thread names.
+        state.now = Date()
+        reposition()
+        tick()
     }
     private func jump(to session: Session) {
         guard !verify else {framesOK=false;return}
@@ -499,6 +564,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     func applicationWillTerminate(_ notification: Notification) {
+        clearHideControls()
         lifetime.stop()
         publicFeed.stop()
         fireworks.stop()
@@ -647,10 +713,40 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if didExpand { expand(false) }
         state.activity = saved
         paint()
+        let visibilityOK = verifyVisibility()
+        framesOK = framesOK && visibilityOK
         let effects = verifyFireworks()
         print("fireworks resources and Metal render=\(effects)")
         framesOK = framesOK && opened && closed && unified && effects && blue && located && gold && gray
         if !state.refreshing { finishCheck() }
+    }
+    private func verifyVisibility() -> Bool {
+        // Exercise the same native menu and status button as an ordinary launch.
+        guard verify, !didExpand, !avoiding, panel.isVisible else { return false }
+        let menu = makeVisibilityMenu()
+        guard menu.items.count == 3, menu.items[1].isSeparatorItem else { return false }
+        testPress(view.left)
+        menu.performActionForItem(at:0)
+        reposition()
+        let hidden = !panel.isVisible && !didExpand && restoreItem != nil && !canAnimate
+        guard let button = restoreItem?.button, let action = button.action else { return false }
+        let clicked = NSApp.sendAction(action,to:button.target,from:button)
+        let eye = clicked && panel.isVisible && !didExpand && !avoiding && restoreItem == nil
+        avoid()
+        let pending = briefHideTimer
+        let timed = !panel.isVisible && pending?.isValid == true && restoreItem == nil
+        _ = applicationShouldHandleReopen(NSApp,hasVisibleWindows:false)
+        hideNotch()
+        let separate = pending?.isValid == false && restoreItem != nil && !panel.isVisible
+        _ = applicationShouldHandleReopen(NSApp,hasVisibleWindows:false)
+        let finder = !avoiding && panel.isVisible && !didExpand
+        let original = panel.quitTool
+        var routed = false
+        panel.quitTool = { routed = true }
+        menu.performActionForItem(at:2)
+        panel.quitTool = original
+        print("visibility: hidden=\(hidden), eye=\(eye), brief=\(timed && separate), Finder=\(finder), quit=\(routed)")
+        return hidden && eye && timed && separate && finder && routed
     }
     private func verifyFireworks() -> Bool {
         guard let assets = Bundle.main.resourceURL?.appendingPathComponent("Fireworks"),
@@ -762,7 +858,10 @@ private extension AppController {
         view.preferences.receipts=NewsReceipts(ids:UserDefaults.standard.stringArray(forKey:NewsReceipts.key) ?? [])
         let service = NotchNotifications()
         notifications = service
-        service.onOpen = { [weak self] in self?.show(.reminders) }
+        service.onOpen = { [weak self] in
+            self?.restoreNotch()
+            self?.show(.reminders)
+        }
         service.onFreshPost = { [weak self] in self?.hintLeft(.news) }
         service.onError = { [weak self] text in self?.flash(text) }
         view.preferences.cardAlerts = service.enabled(.cards)

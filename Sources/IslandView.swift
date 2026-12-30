@@ -31,6 +31,8 @@ final class IslandView: FlippedView {
     var preferences = ReminderPresentation()
     let reminders:ReminderView
     let motion = MotionButton(frame:.zero)
+    let visibilityButton = Action(tr("隐藏与退出","Hide or quit"), symbol:"eye.slash",
+                                  hint:tr("隐藏刘海或退出小工具","Hide the notch or quit Codex Notch"))
     let refresh = Action(tr("刷新周额度","Refresh usage"), symbol:"arrow.clockwise", hint:tr("通过本机 Codex 刷新周额度","Check weekly usage with the local Codex client"))
     let fold = Action(tr("收起","Collapse"), symbol:"chevron.up", hint:tr("收起详情","Collapse the panel"))
     let clear = Action(tr("避让 10 秒","Hide 10s"),hint:tr("暂时让出菜单栏，10 秒后恢复","Hide the panel for 10 seconds"))
@@ -48,7 +50,8 @@ final class IslandView: FlippedView {
         reminders = ReminderView(art:art)
         super.init(frame:frame)
         appearance = NSAppearance(named: .darkAqua)
-        [left,right,motion,refresh,fold,clear,quit,recent,reminders].forEach { addSubview($0) }
+        visibilityButton.setAccessibilityRole(.menuButton)
+        [left,right,motion,visibilityButton,refresh,fold,clear,quit,recent,reminders].forEach { addSubview($0) }
         recent.openThread = { [weak self] entry in self?.openThread?(entry) }
     }
     required init?(coder: NSCoder) { fatalError("Programmatic view") }
@@ -71,20 +74,21 @@ final class IslandView: FlippedView {
         left.possibleReset = preferences.visiblePost(at:state.now)?.kind == .hint
         left.refresh(state)
         right.refresh(state)
-        [refresh,fold,clear,quit].forEach { $0.isHidden = !expanded }
+        [visibilityButton,refresh,fold,clear,quit].forEach { $0.isHidden = !expanded }
         let enteringReminders = page == .reminders && reminders.isHidden
         if page != .reminders && !reminders.isHidden {reminders.shelf.suspend()}
         reminders.isHidden = page != .reminders
         recent.isHidden = page != .sessions
         motion.isHidden = page != .reminders
         if expanded {
+            visibilityButton.frame = NSRect(x:w-111,y:strip+6,width:29,height:28)
             refresh.frame = NSRect(x:w-77,y:strip+6,width:29,height:28)
             fold.frame = NSRect(x:w-43,y:strip+6,width:29,height:28)
             clear.frame = NSRect(x:w-136,y:size.height-40,width:73,height:28)
             quit.frame = NSRect(x:w-56,y:size.height-40,width:44,height:28)
         }
         if page == .reminders {
-            motion.frame=NSRect(x:w-111,y:strip+6,width:29,height:28)
+            motion.frame=NSRect(x:w-145,y:strip+6,width:29,height:28)
             motion.refresh(preferences.indicators)
             reminders.frame = NSRect(x:19,y:strip+Placement.listTop,width:w-38,height:size.height-strip-Placement.listTop-Placement.footerHeight)
             reminders.update(preferences,now:state.now,reveal:enteringReminders)
@@ -139,7 +143,8 @@ final class IslandView: FlippedView {
         let q = Ink.quota(readout)
         let pad: CGFloat = 24
         let inside = w - 2*pad
-        Ink.text(reminders.isHidden ? "Codex" : tr("额度与提醒","Usage & alerts"),NSRect(x:pad,y:strip+5,width:w-145,height:30), Ink.type(17,.semibold),Ink.white)
+        let firstButton:TouchTarget = motion.isHidden ? visibilityButton : motion
+        Ink.text(reminders.isHidden ? "Codex" : tr("额度与提醒","Usage & alerts"),NSRect(x:pad,y:strip+5,width:max(0,firstButton.frame.minX-pad-8),height:30), Ink.type(17,.semibold),Ink.white)
         Ink.text(tr("本周剩余  "+readout.quotaLabel,readout.quotaLabel+" left this week"),NSRect(x:pad,y:strip+39,width:136,height:23),
                  Ink.type(13,.semibold,digits:true), q)
         Ink.text(readout.resetLabel,NSRect(x:pad+120,y:strip+39,width:inside-120,height:23),

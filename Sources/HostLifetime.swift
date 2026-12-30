@@ -13,6 +13,19 @@ final class HostLifetime {
     private let recovery = RecoveryGuard()
     private var followsJob = false
     private var misses = 0
+    var onReplacement: (() -> Void)?
+
+    var hiddenForHost: Bool {
+        get {
+            guard let host else { return false }
+            return defaults.string(forKey: RecoveryPolicy.hiddenKey) == identity(host)
+        }
+        set {
+            guard let host else { return }
+            if newValue { defaults.set(identity(host), forKey: RecoveryPolicy.hiddenKey) }
+            else { defaults.removeObject(forKey: RecoveryPolicy.hiddenKey) }
+        }
+    }
 
     init(bundleID: String = HostLifetime.desktopID, defaults: UserDefaults = .standard) {
         self.bundleID = bundleID
@@ -57,9 +70,14 @@ final class HostLifetime {
         return true
     }
     private func track(_ app: NSRunningApplication) {
+        let replacing = host != nil
         host = app
         misses = 0
         recovery.arm(for:identity(app), desktopID:bundleID, followsJob:followsJob)
+        if replacing {
+            hiddenForHost = false
+            onReplacement?()
+        }
     }
     private func refresh() {
         guard let current = host else { return }
@@ -85,6 +103,7 @@ final class HostLifetime {
     }
     func dismiss() {
         recovery.cancel()
+        hiddenForHost = false
         if let host { defaults.set(identity(host),forKey:RecoveryPolicy.dismissedKey) }
     }
     func stop() {

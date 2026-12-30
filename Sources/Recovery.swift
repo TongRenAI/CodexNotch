@@ -5,6 +5,7 @@ import Darwin
 /// desktop session and a deliberate manual launch both get a fresh budget.
 enum RecoveryPolicy {
     static let dismissedKey = "dismissedDesktopInstanceV1"
+    static let hiddenKey = "hiddenDesktopInstanceV1"
     static let historyKey = "notchRecoveryHistoryV1"
     static let delays: [TimeInterval] = [1, 3, 8]
     static let window: TimeInterval = 60
@@ -17,6 +18,11 @@ enum RecoveryPolicy {
     static func accepts(_ session: String, automatic: Bool, defaults: UserDefaults) -> Bool {
         if automatic && defaults.string(forKey: dismissedKey) == session { return false }
         if !automatic { defaults.removeObject(forKey: historyKey) }
+        // A recovering UI must not expose the panel during a screen share.
+        // An explicit Finder launch or a fresh desktop session shows it again.
+        if !automatic || defaults.string(forKey: hiddenKey) != session {
+            defaults.removeObject(forKey: hiddenKey)
+        }
         defaults.removeObject(forKey: dismissedKey)
         return true
     }
